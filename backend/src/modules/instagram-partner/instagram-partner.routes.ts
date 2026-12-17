@@ -2,6 +2,7 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { FastifyPluginAsync, FastifyRequest, FastifyReply } from 'fastify';
 
 import { config } from '../../config/env.js';
+import { authorizePartnerRequest, authorizeStudioRequest, readPartnerGrants } from './instagram-partner-access.js';
 import { AppError } from '../../shared/errors/app-error.js';
 import {
   connectPartnerAccount,
@@ -21,31 +22,7 @@ import {
   upsertPartnerRule,
 } from './instagram-partner.service.js';
 import { processInstagramCommentAutomations } from '../instagram-automations/instagram-comment-automation.service.js';
-import { processInstagramDirectMessages } from '../instagram-direct-inbox/instagram-direct-inbox.service.js';
-
-// -----------------------------------------------------------------------------
-// Partner API Key Authentication Hook
-// -----------------------------------------------------------------------------
-
-function requirePartnerApiKey(request: FastifyRequest) {
-  const apiKey = request.headers['x-api-key'];
-  if (!apiKey || typeof apiKey !== 'string') {
-    throw new AppError('UNAUTHORIZED', 'Missing x-api-key header.', 401);
-  }
-
-  const expectedKey = config.partnerApiKey;
-  if (!expectedKey) {
-    throw new AppError('PARTNER_API_NOT_CONFIGURED', 'Partner API key is not configured on the server.', 503);
-  }
-
-  // Constant-time comparison to prevent timing attacks
-  const keyBuffer = Buffer.from(apiKey.trim());
-  const expectedBuffer = Buffer.from(expectedKey.trim());
-
-  if (keyBuffer.length !== expectedBuffer.length || !timingSafeEqual(keyBuffer, expectedBuffer)) {
-    throw new AppError('UNAUTHORIZED', 'Invalid x-api-key header.', 401);
-  }
-}
+import { forwardWebhookToLocal } from '../instagram/instagram.service.js';
 
 // -----------------------------------------------------------------------------
 // Meta Webhook Signature Verification Helper
@@ -90,281 +67,298 @@ export function verifyMetaWebhookSignature(rawBody: Buffer, signatureHeader?: st
 // External Partner Routes Plugin (/api/v1/external/instagram/*)
 // -----------------------------------------------------------------------------
 
-export const externalInstagramRoutes: FastifyPluginAsync = async (app) => {
-  // Pre-handler hook validating x-api-key on all /api/v1/external/instagram/* endpoints
-  app.addHook('preHandler', async (request) => {
-    requirePartnerApiKey(request);
-  });
-
-  // GET /api/v1/external/instagram/status?tenantId=...
-  app.get('/external/instagram/status', async (request) => {
-    const { tenantId } = request.query as { tenantId?: string };
-    if (!tenantId?.trim()) {
-      throw new AppError('TENANT_ID_REQUIRED', 'Query parameter tenantId is required.', 400);
+function instagramPartnerRoutes(surface: 'external' | 'studio'): FastifyPluginAsync {
+  return async (app) => {
+    const path = '/' + surface + '/instagram';
+    const grants = surface === 'external' ? readPartnerGrants(process.env.INSTAGRAM_PARTNER_GRANTS) : [];
+    const principals = new WeakMap<FastifyRequest, { id: string; redirectUris: string[] }>();
+    function principal(request: FastifyRequest) {
+      const value = principals.get(request);
+      if (!value) throw new AppError('UNAUTHORIZED', 'Authentication required.', 401);
+      return value;
     }
-    return getPartnerAccountStatus(app, tenantId.trim());
-  });
-
-  // GET /api/v1/external/instagram/connect-url?tenantId=...&redirectUri=...
-  app.get('/external/instagram/connect-url', async (request) => {
-    const { tenantId, redirectUri, scope } = request.query as { tenantId?: string; redirectUri?: string; scope?: string };
-    if (!tenantId?.trim() || !redirectUri?.trim()) {
-      throw new AppError('PARAMETERS_REQUIRED', 'Both tenantId and redirectUri query parameters are required.', 400);
-    }
-    return generatePartnerConnectUrl(tenantId.trim(), redirectUri.trim(), scope?.trim());
-  });
-
-  // POST /api/v1/external/instagram/connect-account (Exchange code or direct token)
-  app.post('/external/instagram/connect-account', async (request) => {
-    const body = (request.body || {}) as any;
-    return connectPartnerAccount(app, body);
-  });
-
-  // GET /api/v1/external/instagram/posts?tenantId=...&limit=20
-  app.get('/external/instagram/posts', async (request) => {
-    const { tenantId, limit } = request.query as { tenantId?: string; limit?: string };
-    if (!tenantId?.trim()) {
-      throw new AppError('TENANT_ID_REQUIRED', 'Query parameter tenantId is required.', 400);
-    }
-    const parsedLimit = limit ? Number(limit) : 20;
-    return getPartnerPosts(app, tenantId.trim(), parsedLimit);
-  });
-
-  // GET /api/v1/external/instagram/rules?tenantId=...
-  app.get('/external/instagram/rules', async (request) => {
-    const { tenantId } = request.query as { tenantId?: string };
-    if (!tenantId?.trim()) {
-      throw new AppError('TENANT_ID_REQUIRED', 'Query parameter tenantId is required.', 400);
-    }
-    return listPartnerRules(app, tenantId.trim());
-  });
-
-  // POST /api/v1/external/instagram/rules
-  app.post('/external/instagram/rules', async (request) => {
-    const body = (request.body || {}) as any;
-    return upsertPartnerRule(app, body);
-  });
-
-  // DELETE /api/v1/external/instagram/rules/:ruleId?tenantId=...
-  app.delete('/external/instagram/rules/:ruleId', async (request) => {
-    const { ruleId } = request.params as { ruleId: string };
-    const { tenantId } = request.query as { tenantId?: string };
-    if (!tenantId?.trim()) {
-      throw new AppError('TENANT_ID_REQUIRED', 'Query parameter tenantId is required.', 400);
-    }
-    return deletePartnerRule(app, tenantId.trim(), ruleId);
-  });
-
-  // GET /api/v1/external/instagram/analytics?tenantId=...&days=30
-  app.get('/external/instagram/analytics', async (request) => {
-    const { tenantId, days } = request.query as { tenantId?: string; days?: string };
-    if (!tenantId?.trim()) {
-      throw new AppError('TENANT_ID_REQUIRED', 'Query parameter tenantId is required.', 400);
-    }
-    const parsedDays = days ? Number(days) : 30;
-    return getPartnerAnalytics(app, tenantId.trim(), parsedDays);
-  });
-
-  // GET /api/v1/external/instagram/logs?tenantId=...&page=1&limit=25&ruleId=...
-  app.get('/external/instagram/logs', async (request) => {
-    const { tenantId, page, limit, ruleId } = request.query as {
-      tenantId?: string;
-      page?: string;
-      limit?: string;
-      ruleId?: string;
-    };
-    if (!tenantId?.trim()) {
-      throw new AppError('TENANT_ID_REQUIRED', 'Query parameter tenantId is required.', 400);
-    }
-    return getPartnerLogs(app, tenantId.trim(), {
-      page: page ? Number(page) : 1,
-      limit: limit ? Number(limit) : 25,
-      ruleId,
+    app.addHook('preHandler', async (request) => {
+      const identity = surface === 'external' ? authorizePartnerRequest(request, grants) : authorizeStudioRequest(request);
+      if (request.routeOptions.url?.includes('/simulate/') && !config.instagramSimulatorsEnabled) {
+        throw new AppError('NOT_FOUND', 'Simulator unavailable.', 404);
+      }
+      principals.set(request, identity);
     });
-  });
 
-  // GET /api/v1/external/instagram/conversations?tenantId=...&page=1&limit=25&search=...
-  app.get('/external/instagram/conversations', async (request) => {
-    const { tenantId, page, limit, search } = request.query as {
-      tenantId?: string;
-      page?: string;
-      limit?: string;
-      search?: string;
-    };
-    if (!tenantId?.trim()) {
-      throw new AppError('TENANT_ID_REQUIRED', 'Query parameter tenantId is required.', 400);
-    }
-    return listPartnerConversations(app, tenantId.trim(), {
-      page: page ? Number(page) : 1,
-      limit: limit ? Number(limit) : 25,
-      search,
+    // GET /api/v1/external/instagram/status?tenantId=...
+    app.get(path + '/status', async (request) => {
+      const { tenantId } = request.query as { tenantId?: string };
+      if (!tenantId?.trim()) {
+        throw new AppError('TENANT_ID_REQUIRED', 'Query parameter tenantId is required.', 400);
+      }
+      return getPartnerAccountStatus(app, tenantId.trim());
     });
-  });
 
-  // GET /api/v1/external/instagram/conversations/:conversationId/messages?tenantId=...
-  app.get('/external/instagram/conversations/:conversationId/messages', async (request) => {
-    const { conversationId } = request.params as { conversationId: string };
-    const { tenantId, page, limit } = request.query as {
-      tenantId?: string;
-      page?: string;
-      limit?: string;
-    };
-    if (!tenantId?.trim()) {
-      throw new AppError('TENANT_ID_REQUIRED', 'Query parameter tenantId is required.', 400);
-    }
-    return getPartnerConversationMessages(app, tenantId.trim(), conversationId, {
-      page: page ? Number(page) : 1,
-      limit: limit ? Number(limit) : 50,
+    // GET /api/v1/external/instagram/connect-url?tenantId=...&redirectUri=...
+    app.get(path + '/connect-url', async (request) => {
+      const { tenantId, redirectUri, scope } = request.query as { tenantId?: string; redirectUri?: string; scope?: string };
+      if (!tenantId?.trim() || !redirectUri?.trim()) {
+        throw new AppError('PARAMETERS_REQUIRED', 'Both tenantId and redirectUri query parameters are required.', 400);
+      }
+      return generatePartnerConnectUrl(app, tenantId.trim(), redirectUri.trim(), principal(request), scope);
     });
-  });
 
-  // POST /api/v1/external/instagram/conversations/:conversationId/messages
-  app.post('/external/instagram/conversations/:conversationId/messages', async (request) => {
-    const { conversationId } = request.params as { conversationId: string };
-    const body = (request.body || {}) as {
-      tenantId?: string;
-      messageText?: string;
-      text?: string;
-      mediaUrl?: string;
-      mediaType?: 'image' | 'video' | 'audio' | 'file';
-      useHumanAgentTag?: boolean;
-    };
-    const tenantId = body.tenantId || (request.query as any)?.tenantId;
-    if (!tenantId?.trim()) {
-      throw new AppError('TENANT_ID_REQUIRED', 'tenantId is required.', 400);
-    }
-
-    return sendPartnerDirectMessage(app, {
-      tenantId: tenantId.trim(),
-      conversationId,
-      messageText: body.messageText || body.text,
-      mediaUrl: body.mediaUrl,
-      mediaType: body.mediaType,
-      useHumanAgentTag: body.useHumanAgentTag,
+    // POST /api/v1/external/instagram/connect-account (Exchange code or direct token)
+    app.post(path + '/connect-account', async (request) => {
+      const body = (request.body || {}) as any;
+      return connectPartnerAccount(app, body, principal(request));
     });
-  });
 
-  // POST /api/v1/external/instagram/messages/send
-  app.post('/external/instagram/messages/send', async (request) => {
-    const body = (request.body || {}) as {
-      tenantId?: string;
-      recipientId?: string;
-      messageText?: string;
-      text?: string;
-      mediaUrl?: string;
-      mediaType?: 'image' | 'video' | 'audio' | 'file';
-      useHumanAgentTag?: boolean;
-    };
-    if (!body.tenantId?.trim()) {
-      throw new AppError('TENANT_ID_REQUIRED', 'tenantId is required in request body.', 400);
-    }
-    if (!body.recipientId?.trim()) {
-      throw new AppError('RECIPIENT_REQUIRED', 'recipientId is required in request body.', 400);
-    }
-
-    return sendPartnerDirectToRecipient(app, {
-      tenantId: body.tenantId.trim(),
-      recipientId: body.recipientId.trim(),
-      messageText: body.messageText || body.text,
-      mediaUrl: body.mediaUrl,
-      mediaType: body.mediaType,
-      useHumanAgentTag: body.useHumanAgentTag,
+    // GET /api/v1/external/instagram/posts?tenantId=...&limit=20
+    app.get(path + '/posts', async (request) => {
+      const { tenantId, limit } = request.query as { tenantId?: string; limit?: string };
+      if (!tenantId?.trim()) {
+        throw new AppError('TENANT_ID_REQUIRED', 'Query parameter tenantId is required.', 400);
+      }
+      const parsedLimit = limit ? Number(limit) : 20;
+      return getPartnerPosts(app, tenantId.trim(), parsedLimit);
     });
-  });
 
-  // POST /api/v1/external/instagram/simulate/message (Testing & simulation)
-  app.post('/external/instagram/simulate/message', async (request) => {
-    const body = (request.body || {}) as {
-      tenantId?: string;
-      messageText?: string;
-      senderUsername?: string;
-      senderId?: string;
-    };
-    if (!body.tenantId?.trim()) {
-      throw new AppError('TENANT_ID_REQUIRED', 'tenantId is required.', 400);
-    }
-    const account = await app.prisma.instagramAccount.findUnique({
-      where: { tenantOrUserId: body.tenantId.trim() },
+    // GET /api/v1/external/instagram/rules?tenantId=...
+    app.get(path + '/rules', async (request) => {
+      const { tenantId } = request.query as { tenantId?: string };
+      if (!tenantId?.trim()) {
+        throw new AppError('TENANT_ID_REQUIRED', 'Query parameter tenantId is required.', 400);
+      }
+      return listPartnerRules(app, tenantId.trim());
     });
-    if (!account) {
-      throw new AppError('ACCOUNT_NOT_FOUND', 'Instagram account not found for this tenant.', 404);
-    }
 
-    const senderId = body.senderId || `sim_user_${Date.now().toString().slice(-6)}`;
-    const senderUsername = body.senderUsername || 'test_shopper';
-    const text = body.messageText || 'Hi! What is the price of this product?';
+    // POST /api/v1/external/instagram/rules
+    app.post(path + '/rules', async (request) => {
+      const body = (request.body || {}) as any;
+      return upsertPartnerRule(app, body);
+    });
 
-    const simulatedPayload = {
-      object: 'instagram',
-      entry: [
-        {
-          id: account.instagramBusinessAccountId,
-          time: Date.now(),
-          messaging: [
-            {
-              sender: { id: senderId, username: senderUsername },
-              recipient: { id: account.instagramBusinessAccountId },
-              timestamp: Date.now(),
-              message: {
-                mid: `mid_sim_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-                text,
+    // DELETE /api/v1/external/instagram/rules/:ruleId?tenantId=...
+    app.delete(path + '/rules/:ruleId', async (request) => {
+      const { ruleId } = request.params as { ruleId: string };
+      const { tenantId } = request.query as { tenantId?: string };
+      if (!tenantId?.trim()) {
+        throw new AppError('TENANT_ID_REQUIRED', 'Query parameter tenantId is required.', 400);
+      }
+      return deletePartnerRule(app, tenantId.trim(), ruleId);
+    });
+
+    // GET /api/v1/external/instagram/analytics?tenantId=...&days=30
+    app.get(path + '/analytics', async (request) => {
+      const { tenantId, days } = request.query as { tenantId?: string; days?: string };
+      if (!tenantId?.trim()) {
+        throw new AppError('TENANT_ID_REQUIRED', 'Query parameter tenantId is required.', 400);
+      }
+      const parsedDays = days ? Number(days) : 30;
+      return getPartnerAnalytics(app, tenantId.trim(), parsedDays);
+    });
+
+    // GET /api/v1/external/instagram/logs?tenantId=...&page=1&limit=25&ruleId=...
+    app.get(path + '/logs', async (request) => {
+      const { tenantId, page, limit, ruleId } = request.query as {
+        tenantId?: string;
+        page?: string;
+        limit?: string;
+        ruleId?: string;
+      };
+      if (!tenantId?.trim()) {
+        throw new AppError('TENANT_ID_REQUIRED', 'Query parameter tenantId is required.', 400);
+      }
+      return getPartnerLogs(app, tenantId.trim(), {
+        page: page ? Number(page) : 1,
+        limit: limit ? Number(limit) : 25,
+        ruleId,
+      });
+    });
+
+    // GET /api/v1/external/instagram/conversations?tenantId=...&page=1&limit=25&search=...
+    app.get(path + '/conversations', async (request) => {
+      const { tenantId, page, limit, search } = request.query as {
+        tenantId?: string;
+        page?: string;
+        limit?: string;
+        search?: string;
+      };
+      if (!tenantId?.trim()) {
+        throw new AppError('TENANT_ID_REQUIRED', 'Query parameter tenantId is required.', 400);
+      }
+      return listPartnerConversations(app, tenantId.trim(), {
+        page: page ? Number(page) : 1,
+        limit: limit ? Number(limit) : 25,
+        search,
+      });
+    });
+
+    // GET /api/v1/external/instagram/conversations/:conversationId/messages?tenantId=...
+    app.get(path + '/conversations/:conversationId/messages', async (request) => {
+      const { conversationId } = request.params as { conversationId: string };
+      const { tenantId, page, limit } = request.query as {
+        tenantId?: string;
+        page?: string;
+        limit?: string;
+      };
+      if (!tenantId?.trim()) {
+        throw new AppError('TENANT_ID_REQUIRED', 'Query parameter tenantId is required.', 400);
+      }
+      return getPartnerConversationMessages(app, tenantId.trim(), conversationId, {
+        page: page ? Number(page) : 1,
+        limit: limit ? Number(limit) : 50,
+      });
+    });
+
+    // POST /api/v1/external/instagram/conversations/:conversationId/messages
+    app.post(path + '/conversations/:conversationId/messages', async (request) => {
+      const { conversationId } = request.params as { conversationId: string };
+      const body = (request.body || {}) as {
+        tenantId?: string;
+        messageText?: string;
+        text?: string;
+        mediaUrl?: string;
+        mediaType?: 'image' | 'video' | 'audio' | 'file';
+        useHumanAgentTag?: boolean;
+      };
+      const tenantId = body.tenantId || (request.query as any)?.tenantId;
+      if (!tenantId?.trim()) {
+        throw new AppError('TENANT_ID_REQUIRED', 'tenantId is required.', 400);
+      }
+
+      return sendPartnerDirectMessage(app, {
+        tenantId: tenantId.trim(),
+        conversationId,
+        messageText: body.messageText || body.text,
+        mediaUrl: body.mediaUrl,
+        mediaType: body.mediaType,
+        useHumanAgentTag: body.useHumanAgentTag,
+      });
+    });
+
+    // POST /api/v1/external/instagram/messages/send
+    app.post(path + '/messages/send', async (request) => {
+      const body = (request.body || {}) as {
+        tenantId?: string;
+        recipientId?: string;
+        messageText?: string;
+        text?: string;
+        mediaUrl?: string;
+        mediaType?: 'image' | 'video' | 'audio' | 'file';
+        useHumanAgentTag?: boolean;
+      };
+      if (!body.tenantId?.trim()) {
+        throw new AppError('TENANT_ID_REQUIRED', 'tenantId is required in request body.', 400);
+      }
+      if (!body.recipientId?.trim()) {
+        throw new AppError('RECIPIENT_REQUIRED', 'recipientId is required in request body.', 400);
+      }
+
+      return sendPartnerDirectToRecipient(app, {
+        tenantId: body.tenantId.trim(),
+        recipientId: body.recipientId.trim(),
+        messageText: body.messageText || body.text,
+        mediaUrl: body.mediaUrl,
+        mediaType: body.mediaType,
+        useHumanAgentTag: body.useHumanAgentTag,
+      });
+    });
+
+    // POST /api/v1/external/instagram/simulate/message (Testing & simulation)
+    app.post(path + '/simulate/message', async (request) => {
+      const body = (request.body || {}) as {
+        tenantId?: string;
+        messageText?: string;
+        senderUsername?: string;
+        senderId?: string;
+      };
+      if (!body.tenantId?.trim()) {
+        throw new AppError('TENANT_ID_REQUIRED', 'tenantId is required.', 400);
+      }
+      const account = await app.prisma.instagramAccount.findUnique({
+        where: { tenantOrUserId: body.tenantId.trim() },
+      });
+      if (!account) {
+        throw new AppError('ACCOUNT_NOT_FOUND', 'Instagram account not found for this tenant.', 404);
+      }
+
+      const senderId = body.senderId || `sim_user_${Date.now().toString().slice(-6)}`;
+      const senderUsername = body.senderUsername || 'test_shopper';
+      const text = body.messageText || 'Hi! What is the price of this product?';
+
+      const simulatedPayload = {
+        object: 'instagram',
+        entry: [
+          {
+            id: account.instagramBusinessAccountId,
+            time: Date.now(),
+            messaging: [
+              {
+                sender: { id: senderId, username: senderUsername },
+                recipient: { id: account.instagramBusinessAccountId },
+                timestamp: Date.now(),
+                message: {
+                  mid: `mid_sim_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+                  text,
+                },
               },
-            },
-          ],
+            ],
+          },
+        ],
+      };
+
+      const count = await processPartnerDirectMessageWebhook(app, simulatedPayload);
+      return {
+        success: true,
+        simulated: true,
+        processed: count,
+        senderId,
+        senderUsername,
+        text,
+      };
+    });
+
+    // POST /api/v1/external/instagram/simulate/comment (Testing & simulation)
+    app.post(path + '/simulate/comment', async (request) => {
+      const body = (request.body || {}) as {
+        tenantId?: string;
+        commentText?: string;
+        commenterUsername?: string;
+        mediaId?: string;
+      };
+      if (!body.tenantId?.trim()) {
+        throw new AppError('TENANT_ID_REQUIRED', 'tenantId is required.', 400);
+      }
+      const account = await app.prisma.instagramAccount.findUnique({
+        where: { tenantOrUserId: body.tenantId.trim() },
+      });
+      if (!account) {
+        throw new AppError('ACCOUNT_NOT_FOUND', 'Instagram account not found for this tenant.', 404);
+      }
+
+      const commentId = `comm_sim_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      const result = await processPartnerCommentWebhook(app, account.instagramBusinessAccountId, {
+        id: commentId,
+        text: body.commentText || 'price please link',
+        from: {
+          id: `user_sim_${Date.now().toString().slice(-6)}`,
+          username: body.commenterUsername || 'shopper_eva',
         },
-      ],
-    };
+        media: {
+          id: body.mediaId || 'media_sim_123',
+        },
+      });
 
-    const count = await processPartnerDirectMessageWebhook(app, simulatedPayload);
-    return {
-      success: true,
-      simulated: true,
-      processed: count,
-      senderId,
-      senderUsername,
-      text,
-    };
-  });
-
-  // POST /api/v1/external/instagram/simulate/comment (Testing & simulation)
-  app.post('/external/instagram/simulate/comment', async (request) => {
-    const body = (request.body || {}) as {
-      tenantId?: string;
-      commentText?: string;
-      commenterUsername?: string;
-      mediaId?: string;
-    };
-    if (!body.tenantId?.trim()) {
-      throw new AppError('TENANT_ID_REQUIRED', 'tenantId is required.', 400);
-    }
-    const account = await app.prisma.instagramAccount.findUnique({
-      where: { tenantOrUserId: body.tenantId.trim() },
+      return {
+        success: true,
+        simulated: true,
+        commentId,
+        result,
+      };
     });
-    if (!account) {
-      throw new AppError('ACCOUNT_NOT_FOUND', 'Instagram account not found for this tenant.', 404);
-    }
+  };
+}
 
-    const commentId = `comm_sim_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-    const result = await processPartnerCommentWebhook(app, account.instagramBusinessAccountId, {
-      id: commentId,
-      text: body.commentText || 'price please link',
-      from: {
-        id: `user_sim_${Date.now().toString().slice(-6)}`,
-        username: body.commenterUsername || 'shopper_eva',
-      },
-      media: {
-        id: body.mediaId || 'media_sim_123',
-      },
-    });
+export const externalInstagramRoutes = instagramPartnerRoutes('external');
+export const studioInstagramRoutes = instagramPartnerRoutes('studio');
 
-    return {
-      success: true,
-      simulated: true,
-      commentId,
-      result,
-    };
-  });
-};
 
 // -----------------------------------------------------------------------------
 // Meta Inbound Webhook Listener Routes (GET / POST /api/webhooks/instagram)
@@ -398,6 +392,18 @@ export const metaWebhookListenerRoutes: FastifyPluginAsync = async (app) => {
       throw new AppError('INVALID_WEBHOOK_SIGNATURE', 'Meta webhook signature is invalid.', 401);
     }
 
+    if (config.localWebhookOrigin && request.headers['x-forwarded-meta-webhook'] !== 'true') {
+      try {
+        const signatureStr = typeof signature === 'string' ? signature : undefined;
+        await forwardWebhookToLocal(rawBody, signatureStr, '/api/webhooks/instagram');
+        request.log.info({ target: config.localWebhookOrigin }, 'Forwarded verified partner Instagram webhook to local development');
+        return reply.status(200).send({ received: true, forwarded: true });
+      } catch (error) {
+        request.log.error({ err: error }, 'Failed to forward partner Instagram webhook to local development');
+        throw new AppError('LOCAL_WEBHOOK_FORWARD_FAILED', 'Partner webhook forwarding failed.', 502);
+      }
+    }
+
     let payload: any;
     try {
       payload = JSON.parse(rawBody.toString('utf8'));
@@ -407,16 +413,7 @@ export const metaWebhookListenerRoutes: FastifyPluginAsync = async (app) => {
 
     const entries = Array.isArray(payload?.entry) ? payload.entry : [];
 
-    // Print full webhook payload clearly in server logs
-    request.log.info(
-      {
-        webhookEvent: 'INCOMING_META_WEBHOOK',
-        object: payload?.object,
-        entryCount: entries.length,
-        rawPayload: payload,
-      },
-      `📥 [META WEBHOOK RECEIVED] (${entries.length} entry/entries):\n${JSON.stringify(payload, null, 2)}`
-    );
+    request.log.info({ entryCount: entries.length }, 'Received Instagram webhook');
 
     const processEntries = async () => {
       for (const entry of entries) {
@@ -441,9 +438,6 @@ export const metaWebhookListenerRoutes: FastifyPluginAsync = async (app) => {
         ),
         processInstagramCommentAutomations(app, payload).catch((err) =>
           request.log.warn({ err: err?.message }, 'Creator comment automation error')
-        ),
-        processInstagramDirectMessages(app, payload).catch((err) =>
-          request.log.warn({ err: err?.message }, 'Creator DM processing error')
         ),
       ]);
     };

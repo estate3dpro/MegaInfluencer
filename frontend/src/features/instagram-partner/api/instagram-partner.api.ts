@@ -1,16 +1,4 @@
-import axios from "axios";
-
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? "http://localhost:3000/api/v1";
-const DEFAULT_PARTNER_API_KEY = "megachat_partner_secret_key";
-
-const partnerClient = axios.create({
-  baseURL: API_BASE_URL,
-  headers: {
-    Accept: "application/json",
-    "Content-Type": "application/json",
-    "x-api-key": DEFAULT_PARTNER_API_KEY,
-  },
-});
+import { apiClient as partnerClient } from "@/lib/api/client";
 
 export interface PartnerAccountStatus {
   connected: boolean;
@@ -106,14 +94,14 @@ export interface PartnerMessage {
 // -----------------------------------------------------------------------------
 
 export async function getPartnerAccountStatus(tenantId: string): Promise<PartnerAccountStatus> {
-  const { data } = await partnerClient.get<PartnerAccountStatus>("/external/instagram/status", {
+  const { data } = await partnerClient.get<PartnerAccountStatus>("/studio/instagram/status", {
     params: { tenantId },
   });
   return data;
 }
 
 export async function getPartnerConnectUrl(tenantId: string, redirectUri: string): Promise<{ url: string }> {
-  const { data } = await partnerClient.get<{ url: string }>("/external/instagram/connect-url", {
+  const { data } = await partnerClient.get<{ url: string }>("/studio/instagram/connect-url", {
     params: { tenantId, redirectUri },
   });
   return data;
@@ -122,18 +110,19 @@ export async function getPartnerConnectUrl(tenantId: string, redirectUri: string
 export async function connectPartnerAccount(payload: {
   tenantId: string;
   code?: string;
+  state?: string;
   redirectUri?: string;
   instagramBusinessAccountId?: string;
   username?: string;
   accessToken?: string;
   profilePictureUrl?: string;
 }) {
-  const { data } = await partnerClient.post("/external/instagram/connect-account", payload);
+  const { data } = await partnerClient.post("/studio/instagram/connect-account", payload);
   return data;
 }
 
 export async function getPartnerRules(tenantId: string): Promise<PartnerCommentRule[]> {
-  const { data } = await partnerClient.get<{ rules: PartnerCommentRule[] }>("/external/instagram/rules", {
+  const { data } = await partnerClient.get<{ rules: PartnerCommentRule[] }>("/studio/instagram/rules", {
     params: { tenantId },
   });
   return data.rules || [];
@@ -152,19 +141,19 @@ export async function upsertPartnerRule(payload: {
   linkUrl?: string;
   isActive?: boolean;
 }) {
-  const { data } = await partnerClient.post("/external/instagram/rules", payload);
+  const { data } = await partnerClient.post("/studio/instagram/rules", payload);
   return data;
 }
 
 export async function deletePartnerRule(tenantId: string, ruleId: string) {
-  const { data } = await partnerClient.delete(`/external/instagram/rules/${ruleId}`, {
+  const { data } = await partnerClient.delete(`/studio/instagram/rules/${ruleId}`, {
     params: { tenantId },
   });
   return data;
 }
 
 export async function getPartnerAnalytics(tenantId: string, days: number = 30): Promise<PartnerAnalytics> {
-  const { data } = await partnerClient.get<PartnerAnalytics>("/external/instagram/analytics", {
+  const { data } = await partnerClient.get<PartnerAnalytics>("/studio/instagram/analytics", {
     params: { tenantId, days },
   });
   return data;
@@ -176,7 +165,7 @@ export async function getPartnerLogs(
   limit: number = 25,
   ruleId?: string
 ): Promise<{ items: PartnerCommentLog[]; total: number; page: number; totalPages: number }> {
-  const { data } = await partnerClient.get("/external/instagram/logs", {
+  const { data } = await partnerClient.get("/studio/instagram/logs", {
     params: { tenantId, page, limit, ruleId },
   });
   return data;
@@ -188,7 +177,7 @@ export async function getPartnerConversations(
   limit: number = 25,
   search?: string
 ): Promise<{ items: PartnerConversation[]; total: number; page: number; totalPages: number }> {
-  const { data } = await partnerClient.get("/external/instagram/conversations", {
+  const { data } = await partnerClient.get("/studio/instagram/conversations", {
     params: { tenantId, page, limit, search },
   });
   return data;
@@ -210,7 +199,7 @@ export async function getPartnerConversationMessages(
   messages: PartnerMessage[];
   total: number;
 }> {
-  const { data } = await partnerClient.get(`/external/instagram/conversations/${conversationId}/messages`, {
+  const { data } = await partnerClient.get(`/studio/instagram/conversations/${conversationId}/messages`, {
     params: { tenantId, page, limit },
   });
   return data;
@@ -223,7 +212,7 @@ export async function sendPartnerConversationMessage(
   mediaUrl?: string,
   useHumanAgentTag?: boolean
 ) {
-  const { data } = await partnerClient.post(`/external/instagram/conversations/${conversationId}/messages`, {
+  const { data } = await partnerClient.post(`/studio/instagram/conversations/${conversationId}/messages`, {
     tenantId,
     messageText,
     mediaUrl,
@@ -238,7 +227,7 @@ export async function sendPartnerDirectMessage(
   messageText: string,
   mediaUrl?: string
 ) {
-  const { data } = await partnerClient.post("/external/instagram/messages/send", {
+  const { data } = await partnerClient.post("/studio/instagram/messages/send", {
     tenantId,
     recipientId,
     messageText,
@@ -257,7 +246,7 @@ export async function simulateInboundMessage(
   senderUsername?: string,
   senderId?: string
 ) {
-  const { data } = await partnerClient.post("/external/instagram/simulate/message", {
+  const { data } = await partnerClient.post("/studio/instagram/simulate/message", {
     tenantId,
     messageText,
     senderUsername,
@@ -272,7 +261,7 @@ export async function simulateInboundComment(
   commenterUsername?: string,
   mediaId?: string
 ) {
-  const { data } = await partnerClient.post("/external/instagram/simulate/comment", {
+  const { data } = await partnerClient.post("/studio/instagram/simulate/comment", {
     tenantId,
     commentText,
     commenterUsername,

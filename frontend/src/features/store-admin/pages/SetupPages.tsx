@@ -1,3 +1,4 @@
+import { FacebookPagesCard } from "../components/FacebookPagesCard";
 import {
   CheckCircle2,
   ChevronRight,
@@ -226,6 +227,7 @@ export function IntegrationsPage() {
         title="Integrations"
         description="Connect the tools that power your store operations."
       />
+      <FacebookPagesCard />
       <div className="rounded-xl border border-primary/15 bg-primary/5 px-4 py-3 text-sm text-primary">
         <strong>2 integrations connected.</strong> Your products and orders sync automatically from
         Shopify.

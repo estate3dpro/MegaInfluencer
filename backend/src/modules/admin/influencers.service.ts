@@ -200,10 +200,14 @@ export async function mergeAdminInfluencers(
       if (exists) await tx.campaignAssignment.delete({ where: { id: assignment.id } });
     }
 
-    // Direct-message conversations also have a per-participant uniqueness constraint.
-    const duplicateConversations = await tx.instagramDirectConversation.findMany({ where: { influencerId: duplicate.id }, select: { id: true, instagramParticipantId: true } });
+    // A participant can have separate conversations with different Instagram accounts.
+    const duplicateConversations = await tx.instagramDirectConversation.findMany({ where: { influencerId: duplicate.id }, select: { id: true, instagramAccountId: true, instagramParticipantId: true } });
     for (const conversation of duplicateConversations) {
-      const existing = await tx.instagramDirectConversation.findUnique({ where: { influencerId_instagramParticipantId: { influencerId: keep.id, instagramParticipantId: conversation.instagramParticipantId } } });
+      const existing = await tx.instagramDirectConversation.findUnique({
+        where: { influencerId_instagramAccountId_instagramParticipantId: {
+          influencerId: keep.id, instagramAccountId: conversation.instagramAccountId, instagramParticipantId: conversation.instagramParticipantId,
+        } },
+      });
       if (existing) {
         await tx.instagramDirectMessage.updateMany({ where: { conversationId: conversation.id }, data: { conversationId: existing.id } });
         await tx.instagramDirectConversation.delete({ where: { id: conversation.id } });

@@ -3,6 +3,8 @@ import type { z } from 'zod';
 
 import { AppError } from '../../shared/errors/app-error.js';
 import { listInstagramMedia } from '../instagram/instagram.service.js';
+import { Prisma } from '@prisma/client';
+import { createAutomationProductLink, renderAutomationProductMessage, trackedAutomationUrl, withAutomationProductMarker } from './instagram-automation-product.js';
 import {
   createInstagramAutomationSchema,
   updateInstagramAutomationSchema,
@@ -26,6 +28,7 @@ const automationSelect = {
   status: true,
   createdAt: true,
   updatedAt: true,
+  affiliateLink: { select: { id: true, slug: true, product: { select: { id: true, title: true } }, _count: { select: { clicks: true } } } },
 } as const;
 
 const automationWithDeliveriesSelect = {
@@ -63,7 +66,28 @@ export async function getInstagramAutomation(app: FastifyInstance, influencerId:
     select: automationWithDeliveriesSelect,
   });
   if (!automation) throw new AppError('AUTOMATION_NOT_FOUND', 'Automation rule was not found.', 404);
-  return withDeliveryStats(automation);
+  const rule = withDeliveryStats(automation);
+  const link = automation.affiliateLink;
+  if (!link) return { ...rule, productPerformance: null };
+  const [orders, commissions] = await Promise.all([
+    app.prisma.shopifyOrder.count({ where: { affiliateLinkId: link.id } }),
+    app.prisma.affiliateCommission.findMany({
+      where: { linkId: link.id, creatorId: influencerId, status: { not: 'REVERSED' } },
+      select: { amount: true, shopifyOrder: { select: { currency: true } } },
+    }),
+  ]);
+  const totals = new Map<string | null, Prisma.Decimal>();
+  for (const { amount, shopifyOrder } of commissions) {
+    const currency = shopifyOrder.currency;
+    totals.set(currency, (totals.get(currency) ?? new Prisma.Decimal(0)).plus(amount));
+  }
+  return {
+    ...rule,
+    productPerformance: {
+      url: trackedAutomationUrl(link.slug), clicks: link._count.clicks, orders,
+      commissions: Array.from(totals, ([currency, total]) => ({ currency, amount: total.toFixed(2) })),
+    },
+  };
 }
 
 export async function createInstagramAutomation(app: FastifyInstance, influencerId: string, input: CreateAutomationInput) {
@@ -73,8 +97,7 @@ export async function createInstagramAutomation(app: FastifyInstance, influencer
   const post = posts.find((item) => item.id === input.postId);
   if (!post) throw new AppError('INSTAGRAM_POST_NOT_FOUND', 'Choose a post from your connected Instagram account.', 422);
 
-  return app.prisma.instagramAutomation.create({
-    data: {
+  const data = {
       influencerId,
       name: input.name,
       instagramPostId: post.id,
@@ -87,8 +110,19 @@ export async function createInstagramAutomation(app: FastifyInstance, influencer
       wholeWordMatch: input.wholeWordMatch,
       replyToAnyComment: input.replyToAnyComment,
       replyOnDuplicateCommentWebhook: input.replyOnDuplicateCommentWebhook,
-    },
-    select: automationSelect,
+  };
+  if (!input.productId) {
+    renderAutomationProductMessage(input.dmMessage);
+    return app.prisma.instagramAutomation.create({ data, select: automationSelect });
+  }
+  const productId = input.productId;
+  return app.prisma.$transaction(async (tx) => {
+    const link = await createAutomationProductLink(tx, influencerId, productId);
+    const dmMessage = withAutomationProductMarker(input.dmMessage);
+    renderAutomationProductMessage(dmMessage, link.slug);
+    return tx.instagramAutomation.create({
+      data: { ...data, dmMessage, affiliateLinkId: link.id }, select: automationSelect,
+    });
   });
 }
 
@@ -100,15 +134,20 @@ export async function updateInstagramAutomation(
 ) {
   const existing = await app.prisma.instagramAutomation.findFirst({
     where: { id: automationId, influencerId },
+    include: { affiliateLink: { select: { slug: true } } },
   });
   if (!existing) throw new AppError('AUTOMATION_NOT_FOUND', 'Automation rule was not found.', 404);
+  const dmMessage = input.dmMessage !== undefined && existing.affiliateLink
+    ? withAutomationProductMarker(input.dmMessage)
+    : input.dmMessage;
+  if (dmMessage !== undefined) renderAutomationProductMessage(dmMessage, existing.affiliateLink?.slug);
 
   const updated = await app.prisma.instagramAutomation.update({
     where: { id: automationId },
     data: {
       ...(input.name !== undefined ? { name: input.name } : {}),
       ...(input.keywords !== undefined ? { keywords: input.keywords } : {}),
-      ...(input.dmMessage !== undefined ? { dmMessage: input.dmMessage } : {}),
+      ...(dmMessage !== undefined ? { dmMessage } : {}),
       ...(input.fallbackMessage !== undefined ? { fallbackMessage: input.fallbackMessage } : {}),
       ...(input.fallbackEnabled !== undefined ? { fallbackEnabled: input.fallbackEnabled } : {}),
       ...(input.wholeWordMatch !== undefined ? { wholeWordMatch: input.wholeWordMatch } : {}),

@@ -50,20 +50,14 @@ import {
 export function InstagramPartnerStudioPage({ role = "store-admin" }: { role?: "store-admin" | "admin" | "influencer" }) {
   const queryClient = useQueryClient();
   const currentUser = useAuthStore((s) => s.user);
-  const [tenantId, setTenantId] = useState(currentUser?.id || "brand_partner_demo");
+  const tenantId = currentUser?.id ?? "";
   const [activeTab, setActiveTab] = useState("chat");
-
-  // Keep tenantId synchronized with logged-in user when auth hydrates
-  useEffect(() => {
-    if (currentUser?.id && (tenantId === "brand_partner_demo" || !tenantId)) {
-      setTenantId(currentUser.id);
-    }
-  }, [currentUser?.id]);
 
   // Status query
   const statusQuery = useQuery({
     queryKey: ["partner-status", tenantId],
     queryFn: () => getPartnerAccountStatus(tenantId),
+    enabled: Boolean(tenantId),
   });
 
   // Conversations query
@@ -96,25 +90,18 @@ export function InstagramPartnerStudioPage({ role = "store-admin" }: { role?: "s
 
   // Reply state
   const [replyText, setReplyText] = useState("");
-  const [useHumanAgentTag, setUseHumanAgentTag] = useState(false);
 
   const sendReplyMutation = useMutation({
     mutationFn: () =>
-      sendPartnerConversationMessage(
-        tenantId,
-        selectedConvId!,
-        replyText.trim(),
-        undefined,
-        useHumanAgentTag
-      ),
+      sendPartnerConversationMessage(tenantId, selectedConvId!, replyText.trim()),
     onSuccess: () => {
       setReplyText("");
-      toast.success("Outbound message sent via Meta Graph API v21.0!");
+      toast.success("Instagram reply sent.");
       void queryClient.invalidateQueries({ queryKey: ["partner-messages", tenantId, selectedConvId] });
       void queryClient.invalidateQueries({ queryKey: ["partner-conversations", tenantId] });
     },
     onError: (err: any) => {
-      toast.error(err?.response?.data?.error?.message || "Failed to deliver message.");
+      toast.error(err?.message || "Failed to deliver message.");
     },
   });
 
@@ -132,7 +119,7 @@ export function InstagramPartnerStudioPage({ role = "store-admin" }: { role?: "s
       void queryClient.invalidateQueries({ queryKey: ["partner-messages", tenantId, selectedConvId] });
     },
     onError: (err: any) => {
-      toast.error(err?.response?.data?.error?.message || "Simulation failed.");
+      toast.error(err?.message || "Simulation failed.");
     },
   });
 
@@ -151,7 +138,7 @@ export function InstagramPartnerStudioPage({ role = "store-admin" }: { role?: "s
       void queryClient.invalidateQueries({ queryKey: ["partner-conversations", tenantId] });
     },
     onError: (err: any) => {
-      toast.error(err?.response?.data?.error?.message || "Direct send failed.");
+      toast.error(err?.message || "Direct send failed.");
     },
   });
 
@@ -205,7 +192,7 @@ export function InstagramPartnerStudioPage({ role = "store-admin" }: { role?: "s
       void queryClient.invalidateQueries({ queryKey: ["partner-status", tenantId] });
     },
     onError: (err: any) => {
-      toast.error(err?.response?.data?.error?.message || "Failed to create rule.");
+      toast.error(err?.message || "Failed to create rule.");
     },
   });
 
@@ -253,40 +240,9 @@ export function InstagramPartnerStudioPage({ role = "store-admin" }: { role?: "s
     <div className="space-y-6">
       <PageHeader
         title="Instagram & MegaChat Partner Studio"
-        description="Core Instagram Service Provider: Two-Way Direct Messaging, Comment-to-DM Automations, and Meta Graph API v21.0 Engine."
+        description="Core Instagram Service Provider: Two-Way Direct Messaging, Comment-to-DM Automations,."
         actions={
           <div className="flex items-center gap-3">
-            <div className="flex items-center gap-2">
-              <span className="text-xs font-medium text-muted-foreground">Tenant ID:</span>
-              <Input
-                value={tenantId}
-                onChange={(e) => setTenantId(e.target.value.trim() || "default_tenant")}
-                className="h-8 w-44 font-mono text-xs"
-                placeholder="tenant_id"
-              />
-              {currentUser?.id && (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  className="h-8 text-xs px-2"
-                  onClick={() => setTenantId(currentUser.id)}
-                  title={`Use logged-in user ID (${currentUser.id})`}
-                >
-                  My ID
-                </Button>
-              )}
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                className="h-8 text-xs px-2"
-                onClick={() => setTenantId("brand_partner_demo")}
-                title="Use Demo Tenant"
-              >
-                Demo
-              </Button>
-            </div>
             <Button
               variant="outline"
               size="sm"
@@ -386,7 +342,7 @@ export function InstagramPartnerStudioPage({ role = "store-admin" }: { role?: "s
             <div>
               <h3 className="text-base font-semibold text-foreground">Instagram Direct Messaging Inbox</h3>
               <p className="text-xs text-muted-foreground">
-                Live two-way chat supporting Meta's 24-hour response window and Human Agent tag.
+                Reply to Instagram messages within the standard response window.
               </p>
             </div>
             <div className="flex items-center gap-2">
@@ -613,16 +569,7 @@ export function InstagramPartnerStudioPage({ role = "store-admin" }: { role?: "s
                     {/* Reply Footer */}
                     <footer className="border-t p-4 bg-card">
                       <div className="flex items-center justify-between text-xs text-muted-foreground mb-2">
-                        <span>Replying via Meta Graph API v21.0</span>
-                        <label className="flex items-center gap-1.5 cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={useHumanAgentTag}
-                            onChange={(e) => setUseHumanAgentTag(e.target.checked)}
-                            className="rounded border-input text-primary"
-                          />
-                          <span>Use Human Agent Tag (7-day extended)</span>
-                        </label>
+                        <span>Replying via Instagram</span>
                       </div>
                       <div className="flex gap-2">
                         <Textarea

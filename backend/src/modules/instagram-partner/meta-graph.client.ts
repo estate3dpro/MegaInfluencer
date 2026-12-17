@@ -1,7 +1,7 @@
 import { config } from '../../config/env.js';
 import { AppError } from '../../shared/errors/app-error.js';
 
-const GRAPH_VERSION = 'v21.0';
+const GRAPH_VERSION = config.metaFacebookGraphVersion;
 const GRAPH_BASE_URL = `https://graph.facebook.com/${GRAPH_VERSION}`;
 const OAUTH_DIALOG_URL = `https://www.facebook.com/${GRAPH_VERSION}/dialog/oauth`;
 
@@ -47,26 +47,32 @@ function getMetaAppCredentials() {
   return { appId, appSecret };
 }
 
+async function fetchMeta(url: string | URL, init?: RequestInit) {
+  try {
+    return await fetch(url, { signal: AbortSignal.timeout(10_000), ...init });
+  } catch {
+    throw new AppError('META_UNAVAILABLE', 'The Meta API request could not be completed.', 502);
+  }
+}
+
 async function handleMetaResponse<T>(res: Response, contextAction: string): Promise<T> {
   const data = (await res.json().catch(() => ({}))) as T & MetaGraphError;
   if (!res.ok) {
     const err = data.error;
     const code = err?.code;
     const subcode = err?.error_subcode;
-    const msg = err?.message || res.statusText || 'Unknown Meta API error';
-
     // Gracefully handle Meta rate limit (code 429 / code 17 / code 32 / code 613)
     if (res.status === 429 || code === 17 || code === 32 || code === 613) {
       throw new AppError(
         'META_RATE_LIMITED',
-        `Meta Instagram Graph API rate limit reached (${code || 429}): ${msg}. Please retry shortly.`,
+        `Meta Instagram Graph API rate limit reached (${code || 429}). Please retry shortly.`,
         429
       );
     }
 
     throw new AppError(
       'META_API_ERROR',
-      `Meta API error during ${contextAction} (code ${code ?? res.status}${subcode ? `, subcode ${subcode}` : ''}): ${msg}`,
+      `Meta API error during ${contextAction} (code ${code ?? res.status}${subcode ? `, subcode ${subcode}` : ''}).`,
       res.status >= 500 ? 502 : res.status
     );
   }
@@ -76,16 +82,13 @@ async function handleMetaResponse<T>(res: Response, contextAction: string): Prom
 /**
  * Generates the official Meta OAuth dialog URL requesting Instagram Business permissions
  */
-export function buildMetaOAuthDialogUrl(redirectUri: string, state: string, customScope?: string): string {
+export function buildMetaOAuthDialogUrl(redirectUri: string, state: string): string {
   const { appId } = getMetaAppCredentials();
-  const permissions =
-    customScope ||
-    [
-      'instagram_business_manage_comments',
-      'instagram_manage_messages',
-      'instagram_basic',
-      'instagram_business_basic',
-    ].join(',');
+  const permissions = [
+    'instagram_basic',
+    'instagram_manage_messages',
+    ...(config.metaPartnerPageScopesEnabled ? ['pages_show_list', 'pages_manage_metadata'] : []),
+  ].join(',');
 
   const params = new URLSearchParams({
     client_id: appId,
@@ -96,6 +99,36 @@ export function buildMetaOAuthDialogUrl(redirectUri: string, state: string, cust
   });
 
   return `${OAUTH_DIALOG_URL}?${params.toString()}`;
+}
+
+export async function verifyInstagramPageAccount(pageToken: string, expectedInstagramId: string) {
+  const { appId, appSecret } = getMetaAppCredentials();
+  const debugUrl = new URL(`${GRAPH_BASE_URL}/debug_token`);
+  debugUrl.searchParams.set('input_token', pageToken);
+  const debugResponse = await fetchMeta(debugUrl, {
+    headers: { Authorization: `Bearer ${appId}|${appSecret}` },
+    signal: AbortSignal.timeout(10_000),
+  });
+  const { data: token } = await handleMetaResponse<{
+    data?: { is_valid?: boolean; type?: string; app_id?: string; scopes?: string[] };
+  }>(debugResponse, 'Page token validation');
+  if (!token?.is_valid || token.type !== 'PAGE' || token.app_id !== appId ||
+      !['instagram_basic', 'instagram_manage_messages'].every((scope) => token.scopes?.includes(scope))) {
+    throw new AppError('INVALID_PAGE_TOKEN', 'A valid Page token issued to this app with Instagram access is required.', 400);
+  }
+  const url = new URL(`${GRAPH_BASE_URL}/me`);
+  url.searchParams.set('fields', 'instagram_business_account{id,username,profile_picture_url}');
+  const response = await fetchMeta(url, {
+    headers: { Authorization: `Bearer ${pageToken}` },
+    signal: AbortSignal.timeout(10_000),
+  });
+  const { instagram_business_account: profile } = await handleMetaResponse<{
+    instagram_business_account?: { id: string; username: string; profile_picture_url?: string };
+  }>(response, 'Page account validation');
+  if (!profile || profile.id !== expectedInstagramId || !profile.username) {
+    throw new AppError('INSTAGRAM_ACCOUNT_MISMATCH', 'The Page token is not linked to this Instagram account.', 403);
+  }
+  return profile;
 }
 
 /**
@@ -114,7 +147,7 @@ export async function exchangeOAuthCodeForInstagramAccount(
   userTokenUrl.searchParams.set('redirect_uri', redirectUri);
   userTokenUrl.searchParams.set('code', code);
 
-  const userTokenRes = await fetch(userTokenUrl.toString());
+  const userTokenRes = await fetchMeta(userTokenUrl.toString());
   const userTokenData = await handleMetaResponse<{ access_token: string }>(userTokenRes, 'OAuth code exchange');
 
   // 2. Exchange short-lived user token for long-lived user token
@@ -124,7 +157,7 @@ export async function exchangeOAuthCodeForInstagramAccount(
   longLivedUrl.searchParams.set('client_secret', appSecret);
   longLivedUrl.searchParams.set('fb_exchange_token', userTokenData.access_token);
 
-  const longLivedRes = await fetch(longLivedUrl.toString());
+  const longLivedRes = await fetchMeta(longLivedUrl.toString());
   const longLivedData = await handleMetaResponse<{ access_token: string }>(longLivedRes, 'Long-lived token exchange');
 
   // 3. Query user's accounts (Pages) and linked Instagram Business Account
@@ -135,7 +168,7 @@ export async function exchangeOAuthCodeForInstagramAccount(
   );
   accountsUrl.searchParams.set('access_token', longLivedData.access_token);
 
-  const accountsRes = await fetch(accountsUrl.toString());
+  const accountsRes = await fetchMeta(accountsUrl.toString());
   const accountsData = await handleMetaResponse<{
     data: Array<{
       id: string;
@@ -162,7 +195,7 @@ export async function exchangeOAuthCodeForInstagramAccount(
   // 4. Subscribe the Page to webhook apps
   try {
     const subUrl = `${GRAPH_BASE_URL}/${pageWithIg.id}/subscribed_apps`;
-    await fetch(subUrl, {
+    await fetchMeta(subUrl, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${pageWithIg.access_token}`,
@@ -202,7 +235,7 @@ export async function fetchInstagramMedia(
   );
   url.searchParams.set('limit', String(Math.min(Math.max(limit, 1), 100)));
 
-  const res = await fetch(url.toString(), {
+  const res = await fetchMeta(url.toString(), {
     method: 'GET',
     headers: {
       Authorization: `Bearer ${pageAccessToken.trim()}`,
@@ -224,7 +257,7 @@ export async function postPublicCommentReply(
   message: string
 ): Promise<{ id: string }> {
   const url = `${GRAPH_BASE_URL}/${commentId}/replies`;
-  const res = await fetch(url, {
+  const res = await fetchMeta(url, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${pageAccessToken.trim()}`,
@@ -254,7 +287,7 @@ export async function sendPrivateCommentReply(
 
   // Try /me/messages first
   const primaryUrl = `${GRAPH_BASE_URL}/me/messages`;
-  const res = await fetch(primaryUrl, {
+  const res = await fetchMeta(primaryUrl, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${pageAccessToken.trim()}`,
@@ -268,9 +301,9 @@ export async function sendPrivateCommentReply(
   }
 
   // If /me/messages failed and businessAccountId is provided, try direct /{id}/messages
-  if (instagramBusinessAccountId) {
+  if (instagramBusinessAccountId && res.status < 500 && res.status !== 429) {
     const fallbackUrl = `${GRAPH_BASE_URL}/${instagramBusinessAccountId}/messages`;
-    const fallbackRes = await fetch(fallbackUrl, {
+    const fallbackRes = await fetchMeta(fallbackUrl, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${pageAccessToken.trim()}`,
@@ -333,7 +366,7 @@ export async function sendMetaDirectMessage(
   const body = JSON.stringify(payload);
 
   const primaryUrl = `${GRAPH_BASE_URL}/me/messages`;
-  const res = await fetch(primaryUrl, {
+  const res = await fetchMeta(primaryUrl, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${pageAccessToken.trim()}`,
@@ -346,9 +379,9 @@ export async function sendMetaDirectMessage(
     return (await res.json()) as { recipient_id?: string; message_id?: string };
   }
 
-  if (instagramBusinessAccountId) {
+  if (instagramBusinessAccountId && res.status < 500 && res.status !== 429) {
     const fallbackUrl = `${GRAPH_BASE_URL}/${instagramBusinessAccountId}/messages`;
-    const fallbackRes = await fetch(fallbackUrl, {
+    const fallbackRes = await fetchMeta(fallbackUrl, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${pageAccessToken.trim()}`,
@@ -387,7 +420,7 @@ export async function getInstagramUserProfile(
     url.searchParams.set('fields', 'name,username,profile_pic');
     url.searchParams.set('access_token', pageAccessToken.trim());
 
-    const res = await fetch(url, { signal: AbortSignal.timeout(3500) });
+    const res = await fetchMeta(url, { signal: AbortSignal.timeout(3500) });
     if (res.ok) {
       const data = (await res.json()) as MetaUserProfile;
       if (data.username || data.name) return data;
@@ -397,7 +430,7 @@ export async function getInstagramUserProfile(
     const fallbackUrl = new URL(`${GRAPH_BASE_URL}/${encodeURIComponent(igsid)}`);
     fallbackUrl.searchParams.set('fields', 'username,name');
     fallbackUrl.searchParams.set('access_token', pageAccessToken.trim());
-    const fallbackRes = await fetch(fallbackUrl, { signal: AbortSignal.timeout(3000) });
+    const fallbackRes = await fetchMeta(fallbackUrl, { signal: AbortSignal.timeout(3000) });
     if (fallbackRes.ok) {
       const data = (await fallbackRes.json()) as MetaUserProfile;
       if (data.username || data.name) return data;

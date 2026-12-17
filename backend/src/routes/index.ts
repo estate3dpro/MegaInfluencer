@@ -1,4 +1,8 @@
 import type { FastifyInstance } from 'fastify';
+import { facebookRoutes, facebookWebhookRoutes } from '../modules/facebook/facebook.routes.js';
+import { socialInboxRoutes } from '../modules/social-inbox/social-inbox.routes.js';
+import { socialPublishingRoutes } from '../modules/social-publishing/social-publishing.routes.js';
+import { socialInsightsRoutes } from '../modules/social-insights/social-insights.routes.js';
 
 import { healthRoutes } from '../modules/health/health.routes.js';
 import { adminInfluencerRoutes } from '../modules/admin/influencers.routes.js';
@@ -15,7 +19,7 @@ import { storeAnalyticsRoutes } from '../modules/store/analytics.routes.js';
 import { storeReportsRoutes } from '../modules/store/reports.routes.js';
 import { identityRoutes } from '../modules/identity/identity.routes.js';
 import { influencerInstagramRoutes, instagramAuthRoutes } from '../modules/instagram/instagram.routes.js';
-import { externalInstagramRoutes, metaWebhookListenerRoutes } from '../modules/instagram-partner/instagram-partner.routes.js';
+import { externalInstagramRoutes, studioInstagramRoutes, metaWebhookListenerRoutes } from '../modules/instagram-partner/instagram-partner.routes.js';
 import { instagramAutomationRoutes } from '../modules/instagram-automations/instagram-automations.routes.js';
 import { instagramInboxRoutes } from '../modules/instagram-inbox/instagram-inbox.routes.js';
 import { instagramDirectInboxRoutes } from '../modules/instagram-direct-inbox/instagram-direct-inbox.routes.js';
@@ -34,6 +38,11 @@ import { storeReferralSettingsRoutes } from '../modules/store/referral-settings.
 
 export function registerRoutes(app: FastifyInstance) {
   app.register(healthRoutes);
+  app.register(facebookRoutes, { prefix: '/api/v1' });
+  app.register(socialInboxRoutes, { prefix: '/api/v1' });
+  app.register(socialPublishingRoutes, { prefix: '/api/v1' });
+  app.register(socialInsightsRoutes, { prefix: '/api/v1' });
+  app.register(facebookWebhookRoutes);
   app.register(identityRoutes, { prefix: '/api/v1' });
   app.register(customerRoutes, { prefix: '/api/v1' });
   app.register(storeReferralSettingsRoutes, { prefix: '/api/v1' });
@@ -65,6 +74,7 @@ export function registerRoutes(app: FastifyInstance) {
   app.register(influencerEarningsRoutes, { prefix: '/api/v1' });
   app.register(notificationsRoutes, { prefix: '/api/v1' });
   app.register(externalInstagramRoutes, { prefix: '/api/v1' });
+  app.register(studioInstagramRoutes, { prefix: '/api/v1' });
   app.register(affiliateTrackingRoutes);
   app.register(metaWebhookListenerRoutes);
   app.register(affiliateShopifyWebhookRoutes);

@@ -33,7 +33,13 @@ function optionalUrl(name: string, fallback?: string): string | undefined {
   }
 }
 
-function localWebhookUrl(): string | undefined {
+function graphVersion(name: string, fallback: string) {
+  const value = process.env[name]?.trim() || fallback;
+  if (!/^v\d+\.\d+$/.test(value)) throw new Error(`${name} must be a Graph API version such as ${fallback}.`);
+  return value;
+}
+
+function localWebhookOrigin(): string | undefined {
   if (process.env.SEND_META_WEBHOOKS_TO_LOCAL !== 'true') return undefined;
 
   const value = process.env.LOCAL_URL?.trim();
@@ -55,8 +61,10 @@ function localWebhookUrl(): string | undefined {
     throw new Error('LOCAL_URL must not point to the production API.');
   }
 
-  return `${url.origin}/webhooks/instagram`;
+  return url.origin;
 }
+
+const localOrigin = localWebhookOrigin();
 
 export const config = Object.freeze({
   databaseUrl: required('DATABASE_URL'),
@@ -81,9 +89,18 @@ export const config = Object.freeze({
   metaAppSecret: process.env.META_APP_SECRET?.trim() || process.env.FACEBOOK_APP_SECRET?.trim() || process.env.INSTAGRAM_APP_SECRET?.trim(),
   webhookVerifyToken: process.env.WEBHOOK_VERIFY_TOKEN?.trim(),
   metaInstagramVerifyToken: process.env.META_INSTAGRAM_VERIFY_TOKEN?.trim() || process.env.WEBHOOK_VERIFY_TOKEN?.trim(),
-  partnerApiKey: process.env.PARTNER_API_KEY?.trim() || process.env.MEGACHAT_API_KEY?.trim() || 'megachat_partner_secret_key',
+  metaFacebookGraphVersion: graphVersion('META_FACEBOOK_GRAPH_VERSION', 'v21.0'),
+  metaInstagramGraphVersion: graphVersion('META_INSTAGRAM_GRAPH_VERSION', 'v23.0'),
+  metaPartnerPageScopesEnabled: process.env.META_PARTNER_PAGE_SCOPES_ENABLED === 'true',
+  facebookLoginAppId: process.env.FACEBOOK_LOGIN_APP_ID?.trim(),
+  facebookLoginAppSecret: process.env.FACEBOOK_LOGIN_APP_SECRET?.trim(),
+  facebookLoginConfigId: process.env.FACEBOOK_LOGIN_CONFIG_ID?.trim(),
+  facebookWebhookVerifyToken: process.env.FACEBOOK_WEBHOOK_VERIFY_TOKEN?.trim(),
+  instagramStudioRedirectUris: (process.env.INSTAGRAM_STUDIO_REDIRECT_URIS ?? '').split(',').map((url) => url.trim()).filter(Boolean),
+  instagramSimulatorsEnabled: process.env.INSTAGRAM_SIMULATORS_ENABLED === 'true' && process.env.NODE_ENV !== 'production',
   encryptionKey: process.env.ENCRYPTION_KEY?.trim(),
   shopifyAppSecret: process.env.SHOPIFY_APP_SECRET?.trim(),
   shopifyBridgeWebhookSecret: process.env.SHOPIFY_BRIDGE_WEBHOOK_SECRET?.trim(),
-  localWebhookUrl: localWebhookUrl(),
+  localWebhookOrigin: localOrigin,
+  localWebhookUrl: localOrigin ? `${localOrigin}/webhooks/instagram` : undefined,
 });

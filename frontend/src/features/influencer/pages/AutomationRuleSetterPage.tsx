@@ -28,6 +28,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import { createInstagramAutomation } from "../api/instagram-automations.api";
 import { getInstagramPosts } from "../api/instagram.api";
+import { getInfluencerProducts, type InfluencerProduct } from "../api/products.api";
 
 export function AutomationRuleSetterPage() {
   const navigate = useNavigate();
@@ -41,7 +42,7 @@ export function AutomationRuleSetterPage() {
     "Hey {username}! Thanks for your comment — here’s the link you asked for: ",
   );
   const [fallbackMessage, setFallbackMessage] = useState(
-    "Hey {username}! We ran into an issue finding that exact link right now, but you can explore all our latest products and deals here: ",
+    "Hey {username}! The product link is unavailable. Reply here and I can help you find it.",
   );
   const [fallbackEnabled, setFallbackEnabled] = useState(true);
   const [wholeWordMatch, setWholeWordMatch] = useState(true);
@@ -49,13 +50,29 @@ export function AutomationRuleSetterPage() {
   const [replyOnDuplicateCommentWebhook, setReplyOnDuplicateCommentWebhook] = useState(false);
   const [error, setError] = useState<string>();
   const [saving, setSaving] = useState(false);
+  const [product, setProduct] = useState<InfluencerProduct>();
+  const [productSearch, setProductSearch] = useState("");
   const postsQuery = useQuery({
     queryKey: ["influencer", "instagram", "posts"],
     queryFn: getInstagramPosts,
   });
 
   const selectedPost = postsQuery.data?.find((post) => post.id === postId);
-  const renderedMessage = useMemo(() => message.replaceAll("{username}", "Alex"), [message]);
+  const productQuery = useQuery({
+    queryKey: ["influencer", "automation-products", productSearch.trim()],
+    queryFn: () => getInfluencerProducts(undefined, productSearch.trim() || undefined),
+  });
+  const products = (productQuery.data?.products ?? []).filter(
+    (item) => item.handle && item.shopDomain,
+  );
+  const renderedMessage = useMemo(() => {
+    const text = message.replaceAll("{username}", "Alex");
+    if (!product) return text;
+    const placeholder = `[Tracked link for ${product.name}]`;
+    return text.includes("{productLink}")
+      ? text.replaceAll("{productLink}", placeholder)
+      : `${text.trim()}\n${placeholder}`;
+  }, [message, product]);
 
   function addKeyword() {
     const keyword = keywordDraft.trim().replace(/^#/, "");
@@ -80,25 +97,31 @@ export function AutomationRuleSetterPage() {
       setError("Add a rule name, post, keyword, and direct message before activating it.");
       return;
     }
+    if (message.includes("{productLink}") && !product) {
+      setError("Choose a product or remove {productLink} from the message.");
+      return;
+    }
 
     try {
       setSaving(true);
-      await createInstagramAutomation({
+      const automation = await createInstagramAutomation({
         name: name.trim(),
         postId: selectedPost.id,
+        ...(product ? { productId: product.id } : {}),
         keywords: finalKeywords,
         dmMessage: message.trim(),
-        fallbackMessage: fallbackEnabled ? fallbackMessage.trim() : undefined,
+        ...(fallbackEnabled ? { fallbackMessage: fallbackMessage.trim() } : {}),
         fallbackEnabled,
         wholeWordMatch,
         replyToAnyComment,
         replyOnDuplicateCommentWebhook,
       });
-      await navigate({ to: "/influencer/instagram-automation" });
-    } catch {
-      setError(
-        "We couldn’t create this automation. Confirm that your Instagram account is connected and try again.",
-      );
+      await navigate({
+        to: "/influencer/instagram-automation/rules/$ruleId",
+        params: { ruleId: automation.id },
+      });
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "Could not create the automation.");
     } finally {
       setSaving(false);
     }
@@ -294,6 +317,54 @@ export function AutomationRuleSetterPage() {
             title="Configure the Direct Message response"
             description="This message will be automatically delivered to the commenter's Instagram DM inbox."
           >
+            <div className="mb-4 space-y-2">
+              <label htmlFor="automation-product-search" className="text-sm font-medium">
+                Promote a product (optional)
+              </label>
+              <Input
+                id="automation-product-search"
+                value={productSearch}
+                onChange={(event) => setProductSearch(event.target.value)}
+                placeholder="Search assigned products"
+              />
+              <select
+                aria-label="Product to promote"
+                className="w-full rounded-md border bg-background p-2 text-sm"
+                value={product?.id ?? ""}
+                onChange={(event) =>
+                  setProduct(products.find((item) => item.id === event.target.value))
+                }
+              >
+                <option value="">No product</option>
+                {product && !products.some((item) => item.id === product.id) && (
+                  <option value={product.id}>
+                    {product.name} · {product.store}
+                  </option>
+                )}
+                {products.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.name} · {item.store}
+                  </option>
+                ))}
+              </select>
+              {productQuery.isPending && (
+                <p className="text-sm text-muted-foreground">Loading products…</p>
+              )}
+              {productQuery.isError && (
+                <p role="alert" className="text-sm text-destructive">
+                  Could not load assigned products.
+                </p>
+              )}
+              {productQuery.isSuccess && !products.length && (
+                <p className="text-sm text-muted-foreground">No matching storefront products.</p>
+              )}
+              {product && (
+                <p className="text-xs text-muted-foreground">
+                  Use {"{productLink}"} to place the tracked link in your message, or it will be
+                  added at the end.
+                </p>
+              )}
+            </div>
             <Textarea
               value={message}
               onChange={(event) => setMessage(event.target.value)}
@@ -317,7 +388,8 @@ export function AutomationRuleSetterPage() {
                 <span>
                   <span className="block text-sm font-medium">Enable automatic error fallback</span>
                   <span className="mt-0.5 block text-xs text-muted-foreground">
-                    If an unavailable affiliate link or API error occurs, send this backup message instead.
+                    If an unavailable affiliate link or API error occurs, send this backup message
+                    instead.
                   </span>
                 </span>
                 <Switch checked={fallbackEnabled} onCheckedChange={setFallbackEnabled} />
@@ -349,7 +421,8 @@ export function AutomationRuleSetterPage() {
                 <Instagram className="h-4 w-4" /> End-to-End Workflow Preview
               </div>
               <p className="mt-1 text-xs text-primary-foreground/75">
-                Visual causality: Comment $\rightarrow$ Auto DM Detection $\rightarrow$ Inbox Delivery
+                Visual causality: Comment $\rightarrow$ Auto DM Detection $\rightarrow$ Inbox
+                Delivery
               </p>
             </div>
             <CardContent className="space-y-4 p-5">
@@ -360,9 +433,7 @@ export function AutomationRuleSetterPage() {
                 <div className="rounded-xl bg-muted p-3">
                   <p className="text-xs font-semibold text-foreground">@test_user</p>
                   <p className="mt-0.5 text-sm">
-                    {keywords[0]
-                      ? keywords[0].toUpperCase()
-                      : "PRICE"}
+                    {keywords[0] ? keywords[0].toUpperCase() : "PRICE"}
                   </p>
                 </div>
               </div>

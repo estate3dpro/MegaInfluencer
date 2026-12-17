@@ -6,6 +6,8 @@ import { registerAuth } from './plugins/auth.js';
 import { registerErrorHandling } from './plugins/error-handler.js';
 import { registerPrisma } from './plugins/prisma.js';
 import { registerRoutes } from './routes/index.js';
+import { registerInstagramInboxSocket } from './modules/instagram-direct-inbox/instagram-direct-inbox.socket.js';
+import { registerFacebookWebhookWorker } from './modules/facebook/facebook-webhook.worker.js';
 
 export function buildApp() {
   const app = Fastify({
@@ -39,7 +41,7 @@ export function buildApp() {
       const duration = Date.now() - ((request as any).startTime || Date.now());
       const status = reply.statusCode;
       const method = request.method;
-      const url = request.url;
+      const url = request.url.split('?')[0];
 
       const methodColor =
         method === 'GET' ? '\x1b[36m' : method === 'POST' ? '\x1b[32m' : method === 'DELETE' ? '\x1b[31m' : '\x1b[33m';
@@ -53,9 +55,19 @@ export function buildApp() {
 
   app.addContentTypeParser('application/json', { parseAs: 'buffer' }, (request, body, done) => {
     const urlPath = request.url.split('?')[0].replace(/\/+$/, '');
-    if (['/webhooks/instagram', '/api/webhooks/instagram', '/webhooks/shopify/orders'].includes(urlPath)) return done(null, body);
+    if (['/webhooks/instagram', '/api/webhooks/instagram', '/api/webhooks/facebook', '/webhooks/shopify/orders'].includes(urlPath)) return done(null, body);
     try {
       done(null, JSON.parse(body.toString('utf8')));
+    } catch (error) {
+      done(error as Error, undefined);
+    }
+  });
+
+  app.addContentTypeParser('application/x-www-form-urlencoded', { parseAs: 'string' }, (_req, body, done) => {
+    try {
+      const rawString = typeof body === 'string' ? body : body.toString('utf8');
+      const parsed = Object.fromEntries(new URLSearchParams(rawString));
+      done(null, parsed);
     } catch (error) {
       done(error as Error, undefined);
     }
@@ -66,6 +78,8 @@ export function buildApp() {
   registerAuth(app);
   registerCors(app);
   registerRoutes(app);
+  registerInstagramInboxSocket(app);
+  if (config.facebookLoginAppSecret && config.nodeEnv !== 'test') registerFacebookWebhookWorker(app);
 
   return app;
 }

@@ -16,6 +16,7 @@ function activeLinkWhere(creatorId: string) {
   return {
     creatorId,
     status: 'ACTIVE',
+    instagramAutomation: null,
     OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
   };
 }

@@ -9,7 +9,6 @@ import {
   Edit2,
   Eye,
   FileCode2,
-  Heart,
   HelpCircle,
   History,
   Instagram,
@@ -73,36 +72,6 @@ import {
   type InstagramAutomationDeliveryLog,
   type InstagramWebhookDeliveryLog,
 } from "../api/instagram-automations.api";
-
-export const automationRules = [
-  {
-    id: "keyword-lookbook",
-    name: "Festive lookbook DM",
-    trigger: "Comment contains “LOOKBOOK”",
-    action: "Send link and welcome message",
-    sent: 428,
-    rate: "87%",
-    active: true,
-  },
-  {
-    id: "keyword-glow",
-    name: "Skincare routine DM",
-    trigger: "Comment contains “GLOW”",
-    action: "Send routine and product links",
-    sent: 216,
-    rate: "82%",
-    active: true,
-  },
-  {
-    id: "new-follower",
-    name: "New follower welcome",
-    trigger: "New account follows you",
-    action: "Send a friendly welcome",
-    sent: 98,
-    rate: "71%",
-    active: false,
-  },
-];
 
 export function InstagramAutomationPage() {
   const queryClient = useQueryClient();
@@ -338,15 +307,7 @@ export function InstagramAutomationPage() {
         <Metric
           icon={MousePointerClick}
           label="Link clicks"
-          value="—"
-          detail="Click tracking is not available yet"
-        />
-        <Metric
-          icon={Heart}
-          label="Response rate"
-          value="—"
-          detail="Reply tracking is not available yet"
-        />
+          value={String(rawRules.reduce((sum, rule) => sum + (rule.affiliateLink?._count.clicks ?? 0), 0))} detail="Across tracked product links" />
       </section>
 
       {/* 1. ACTIVE AUTOMATIONS TABLE (Full Width) */}
@@ -480,10 +441,10 @@ export function InstagramAutomationPage() {
                         <Trash2 className="h-4 w-4" />
                       </Button>
 
-                      <Button asChild variant="ghost" size="icon" className="h-8 w-8" title="Rule Settings">
+                      <Button asChild variant="ghost" size="icon" className="h-8 w-8" title="Rule performance">
                         <Link
                           to="/influencer/instagram-automation/rules/$ruleId"
-                          params={{ ruleId: rule.id }}
+                          params={{ ruleId: rule.id }} aria-label="View rule performance"
                         >
                           <Settings2 className="h-4 w-4" />
                         </Link>
@@ -1359,85 +1320,45 @@ function Clock(props: React.SVGProps<SVGSVGElement>) {
 }
 
 export function AutomationRulePage({ ruleId }: { ruleId: string }) {
-  const demoRule = automationRules.find((item) => item.id === ruleId);
   const automationQuery = useQuery({
     queryKey: ["influencer", "instagram-automations", ruleId],
     queryFn: () => getInstagramAutomation(ruleId),
-    enabled: !demoRule,
   });
-  const rule = automationQuery.data
-    ? {
-        id: automationQuery.data.id,
-        name: automationQuery.data.name,
-        trigger: `Comment contains “${automationQuery.data.keywords.join("” or “")}”`,
-        action: "Send a personalized direct message",
-        sent: automationQuery.data.sentCount,
-        rate: "—",
-        active: automationQuery.data.status === "ACTIVE",
-      }
-    : (demoRule ?? automationRules[0]!);
+  const rule = automationQuery.data;
+  const performance = rule?.productPerformance;
   return (
     <div className="space-y-6">
       <PageHeader
-        title={rule.name}
-        description="Automation rule details and performance."
-        actions={
-          <Button variant="outline" asChild>
-            <Link to="/influencer/instagram-automation">Back to automation</Link>
-          </Button>
-        }
+        title={rule?.name ?? "Automation performance"}
+        description={rule?.postLabel ?? "Comment-to-DM automation"}
+        actions={<Button variant="outline" asChild><Link to="/influencer/instagram-automation">Back to automations</Link></Button>}
       />
-      <section className="grid gap-4 sm:grid-cols-3">
-        <Metric
-          icon={Send}
-          label="Messages sent"
-          value={String(rule.sent)}
-          detail="Since activation"
-        />
-        <Metric icon={Eye} label="Open rate" value={rule.rate} detail="Messages opened" />
-        <Metric
-          icon={MousePointerClick}
-          label="Link clicks"
-          value="—"
-          detail="Click tracking is not available yet"
-        />
-      </section>
-      <section className="grid gap-6 lg:grid-cols-3">
-        <Card className="shadow-card lg:col-span-2">
-          <CardHeader className="p-5 pb-3">
-            <CardTitle>Automation flow</CardTitle>
-            <p className="mt-1 text-sm text-muted-foreground">
-              This is what your audience experiences.
-            </p>
-          </CardHeader>
-          <CardContent className="grid gap-4 p-5 pt-2 md:grid-cols-3">
-            <FlowStep label="Trigger" value={rule.trigger} icon={MessageCircle} />
-            <FlowStep label="Response" value={rule.action} icon={Send} />
-            <FlowStep label="Goal" value="Start a helpful conversation" icon={Sparkles} />
-          </CardContent>
-        </Card>
+      {automationQuery.isPending && <p role="status">Loading automation…</p>}
+      {automationQuery.isError && <p role="alert" className="text-destructive">{automationQuery.error.message}</p>}
+      {rule && <>
+        <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          <Metric icon={Send} label="Messages sent" value={String(rule.sentCount)} detail="Successful primary and fallback sends" />
+          {performance && <>
+            <Metric icon={MousePointerClick} label="Link clicks" value={String(performance.clicks)} detail="Tracked product link" />
+            <Metric icon={Eye} label="Attributed orders" value={String(performance.orders)} detail="Orders credited to this link" />
+            <Metric icon={Sparkles} label="Commission recorded"
+              value={performance.commissions.map(({ currency, amount }) => currency ? `${currency} ${amount}` : `${amount} (currency unavailable)`).join(" · ") || "0"}
+              detail="Pending, approved, and paid commissions" />
+          </>}
+        </section>
         <Card className="shadow-card">
-          <CardContent className="p-5">
-            <p className="font-display text-lg font-semibold">Rule status</p>
-            <Badge
-              className={cn(
-                "mt-3",
-                rule.active
-                  ? "bg-success/15 text-success hover:bg-success/15"
-                  : "bg-muted text-muted-foreground",
-              )}
-            >
-              {rule.active ? "Active and running" : "Paused"}
-            </Badge>
-            <p className="mt-4 text-sm leading-6 text-muted-foreground">
-              Configure or modify this rule using the edit controls on the main automations dashboard.
-            </p>
-            <Button className="mt-5 w-full" variant="outline" asChild>
-              <Link to="/influencer/instagram-automation">Manage in Dashboard</Link>
-            </Button>
+          <CardHeader><CardTitle>Automation flow</CardTitle></CardHeader>
+          <CardContent className="space-y-3">
+            <p className="text-sm">{rule.replyToAnyComment ? "Any comment" : `Comment keywords: ${rule.keywords.join(", ")}`}</p>
+            <p className="whitespace-pre-wrap break-words rounded-md bg-muted p-3 text-sm">{performance
+              ? (rule.dmMessage.includes("{productLink}") ? rule.dmMessage.replaceAll("{productLink}", performance.url) : `${rule.dmMessage}\n${performance.url}`)
+              : rule.dmMessage}</p>
+            {rule.affiliateLink?.product && <p className="text-sm">Product: {rule.affiliateLink.product.title}</p>}
+            {!performance && <p className="text-sm text-muted-foreground">Product performance is available for rules with a dedicated tracked link.</p>}
+            <Badge variant="outline">{rule.status === "ACTIVE" ? "Active" : "Paused"}</Badge>
           </CardContent>
         </Card>
-      </section>
+      </>}
     </div>
   );
 }
@@ -1493,26 +1414,6 @@ function HowStep({ number, title, text }: { number: string; title: string; text:
         <p className="font-medium">{title}</p>
         <p className="mt-1 text-sm leading-5 text-muted-foreground">{text}</p>
       </div>
-    </div>
-  );
-}
-
-function FlowStep({
-  label,
-  value,
-  icon: Icon,
-}: {
-  label: string;
-  value: string;
-  icon: typeof Eye;
-}) {
-  return (
-    <div className="rounded-xl border p-4">
-      <span className="grid h-9 w-9 place-items-center rounded-lg bg-primary/10 text-primary">
-        <Icon className="h-4 w-4" />
-      </span>
-      <p className="mt-3 text-xs text-muted-foreground">{label}</p>
-      <p className="mt-1 font-medium">{value}</p>
     </div>
   );
 }

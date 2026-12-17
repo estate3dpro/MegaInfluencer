@@ -7,6 +7,8 @@
 
 ## 1. Executive System Overview
 
+New developers can start with the [developer onboarding guide](DEVELOPER_ONBOARDING.md) for local setup, current entry points, and workflow walkthroughs.
+
 MegaInfluencer is an end-to-end **Influencer Commerce, Campaign Collaboration, and Customer Referral Platform**. It connects three key stakeholders:
 1. **Store Owners / Brands (E-Commerce Merchants)**: Connect Shopify stores, sync product catalogs, launch fixed/hybrid/barter/commission campaigns, assign products to creators, track influencer-driven sales with tamper-proof attribution, manage customer loyalty programs, and automate Instagram engagement.
 2. **Influencers / Creators**: Discover campaigns, request product samples, generate tracked affiliate links, build Instagram comment-to-DM automations, engage with followers via unified comment/DM inboxes, and track verified sales, commissions, and payouts.
@@ -118,6 +120,8 @@ Located at `backend/prisma/schema.prisma`, backed by PostgreSQL.
 - **`InstagramCommentConversation` & `InstagramManualReply`**: Comment inbox for reading and replying to Instagram comments.
 - **`InstagramDirectConversation`**: Direct Message (DM) chat inbox with 2-way communication. Features dual-linking architecture (`tenantId String?`, `influencerId String?`), `windowExpiresAt DateTime?` for tracking Meta's 24-hour interaction window, and compound indices `[tenantId, updatedAt]` and `[influencerId, updatedAt]`.
 - **`InstagramDirectMessage`**: Individual messages within a DM conversation. Stores `direction` (INBOUND/OUTBOUND), `messageId` (Meta `mid`), `text`, `mediaUrl`, `mediaType` (IMAGE/VIDEO/AUDIO/FILE), and `status` (PENDING, SENT, DELIVERED, FAILED).
+- **`SocialPost` & `SocialPostTarget`**: Multi-channel social content publishing models. Tracks caption, media URLs, draft vs publishing status, target platforms (`FACEBOOK`, `INSTAGRAM`), provider post identifiers, live post permalinks, and error reporting.
+- **`SocialInsightSnapshot`**: Stores historical metric snapshots captured from Meta Graph API `/insights` endpoints (`page_impressions`, `reach`, `impressions`, `saved`, `shares`, `profile_views`) with platform, target ID, period, and captured timestamps.
 
 ### 3.6 Customer Loyalty & Referral Engine Models
 - **`StoreReferralConfig`**: Master configuration for customer referral programs:
@@ -194,7 +198,7 @@ Located at `backend/prisma/schema.prisma`, backed by PostgreSQL.
 - **`modules/influencer-dashboard/`**, **`influencer-analytics/`**, **`influencer-earnings/`**, **`influencer-orders/`**, **`influencer-products/`**, **`influencer-stores/`**:
   - Dedicated creator-facing endpoints for performance KPIs, commissions history, assigned product catalog, and store partnerships.
 - **`modules/instagram/`**:
-  - `instagram.client.ts`: HTTP client communicating with Meta / Instagram Graph API v21.0. Supports legacy Instagram user ID queries and `getInstagramMessageSender` for recovering usernames when omitted by Meta.
+  - `instagram.client.ts`: HTTP client for Instagram Login using the configured Instagram Graph version. Supports legacy Instagram user ID queries and `getInstagramMessageSender` for recovering usernames when omitted by Meta.
   - `instagram.crypto.ts`: AES-256-GCM encryption/decryption for Instagram access tokens.
   - `instagram.routes.ts`: OAuth redirect callback, webhook challenge verification, and event reception.
   - `instagram.service.ts`: Token exchange and connection management. Stores `webhookInstagramAccountId` on `InstagramConnection` during connection and profile refresh to enable seamless webhook routing.
@@ -202,20 +206,41 @@ Located at `backend/prisma/schema.prisma`, backed by PostgreSQL.
   - `instagram-automations.routes.ts`: Creator endpoints to create/update post triggers and keyword rules.
   - `instagram-automations.service.ts`: Rule storage and matching logic.
   - `instagram-comment-automation.service.ts`: Webhook consumer matching comments against active rules and sending automated DMs.
+  - `instagram-automation-product.ts` checks creator product and store assignments, creates a dedicated affiliate link when a product rule is activated, and renders the tracked URL into the outgoing DM. Existing text-only rules use the legacy send path.
+  - `InstagramAutomation.affiliateLinkId` optionally links a rule to its dedicated affiliate link. Rule details report tracked clicks, attributed orders, and recorded commission by order currency. `AutomationRuleSetterPage.tsx` lets creators select a product and preview the reply.
 - **`modules/instagram-inbox/`**:
   - `instagram-inbox.routes.ts` & `service.ts`: Reads comment threads and submits manual replies.
 - **`modules/instagram-direct-inbox/`**:
-  - `instagram-direct-inbox.routes.ts` & `service.ts`: Reads direct message conversations and sends outbound DMs. Features:
-    - Outgoing message echo filter (`!message?.is_echo && !message?.is_self`) to prevent self-messages from creating duplicate unread counters or loops.
-    - Resolves account from `recipient.id` or `to.id` when `entry.id` is page-scoped.
-    - Bridges creator (`InstagramConnection`) and partner (`InstagramAccount`) lookups so conversations route seamlessly across both tables.
-    - Real-time and lazy Meta Graph API username resolution for customer IGSIDs, replacing static fallback labels with actual `@username` profiles.
-    - Safe fallback handling in `listInstagramDirectConversations` preventing crashes when `influencer` is null.
+  - Shared creator and partner DM ingestion resolves the connected account, skips echoes, stores text and attachment metadata, and deduplicates inside a transaction.
+  - Dashboard inbox routes scope reads and sends to the creator or assigned store owner. The conversation list and history are paginated. Replies use the conversation account and require an open reply window.
+  - `instagram-direct-inbox.socket.ts` sends conversation updates after committed DM writes. Chat reconnects and refreshes through REST to catch up. Drafts are stored by conversation on the page.
+  - The WebSocket upgrade is handled at `/api/v1/instagram-direct-inbox/socket`. Allow the frontend origin in API configuration and forward WebSocket upgrades through the proxy. Delivery is process-local. A multi-instance deployment needs shared pub/sub.
 - **`modules/instagram-partner/` (MegaChat External Partner Service Provider)**:
-  - `meta-graph.client.ts`: Meta Instagram Graph API v21.0 client. Supports public comment replies, private 1-time DM replies, user profile resolution (`getInstagramUserProfile`) for customer IGSIDs, media post fetching, OAuth dialog URLs with approved permissions (`instagram_business_manage_comments`, `instagram_manage_messages`, `instagram_basic`, `instagram_business_basic`), code exchange, rate limit handling, and outbound direct messages with `HUMAN_AGENT` messaging tag and media payloads.
+  - `instagram-partner-access.ts`: Validates SHA-256 digests of partner keys against grants for specific tenants and operations. Studio uses JWT identity and self-scoped access under `/api/v1/studio/instagram/*`.
+  - `meta-graph.client.ts`: Facebook Login adapter for existing Page-backed Instagram connections. Uses the configured Facebook Graph version and verifies the Page token and linked Instagram account on new connections.
   - `instagram-partner.service.ts`: Core partner service handling connection status, account linking, rule CRUD, analytics calculations, log pagination, and the real-time webhook comment automation matching engine. Bridges `tenantId` and `influencerId` with `{ OR: [{ tenantId }, { influencerId: tenantId }] }` query resolution and background participant username backfilling.
-  - `instagram-partner.routes.ts`: `x-api-key` authenticated partner endpoints under `/api/v1/external/instagram/*`, simulation endpoints (`/simulate/comment`, `/simulate/message`), and dual Meta webhook listener routes (`/api/webhooks/instagram` and `/webhooks/instagram`). Includes multi-secret HMAC-SHA256 signature verification (`META_APP_SECRET`, `FACEBOOK_APP_SECRET`, `INSTAGRAM_APP_SECRET`) with `timingSafeEqual`, immediate HTTP 200 return (<50ms) with asynchronous `setImmediate` event delegation, and formatted JSON payload debug logs.
+  - `instagram-partner.routes.ts`: `x-api-key` authenticated partner endpoints under `/api/v1/external/instagram/*`, simulation endpoints (`/simulate/comment`, `/simulate/message`), and dual Meta webhook listener routes (`/api/webhooks/instagram` and `/webhooks/instagram`). Includes multi-secret HMAC-SHA256 signature verification (`META_APP_SECRET`, `FACEBOOK_APP_SECRET`, `INSTAGRAM_APP_SECRET`) with `timingSafeEqual`, immediate HTTP 200 return (<50ms) with asynchronous `setImmediate` event delegation, and webhook receipt metadata.
   - `instagram-partner.test.ts`: Complete unit and integration test suite (23 tests) covering partner auth, rules CRUD, webhook HMAC validation, permission checks, and analytics.
+- **`modules/facebook/`**:
+  - `facebook.client.ts` handles Facebook Login, managed Pages, scope inspection, Page webhook subscription, Page posts, comments retrieval, public comment replies, comment hiding/deletion, and private replies (Comment-to-DM) through Facebook Graph API v21.0.
+  - `facebook.service.ts` scopes Page connections to the store owner's organization and encrypts Page tokens. OAuth and the Page selection handle are single-use.
+  - `facebook-comments.service.ts` coordinates Page post and comment moderation (public replies, comment hide/unhide, delete, and Comment-to-DM private replies) with store-owner tenant authorization and AES-256-GCM token decryption.
+  - `facebook-deletion.ts` implements Meta's mandatory User Data Deletion Callback. Validates timing-safe HMAC SHA-256 signatures on `signed_request`, dissociates user data, logs confirmation codes, and generates tracking URLs.
+  - `facebook.routes.ts` mounts `/api/v1/facebook/{connect,callback,pages,connect-page,accounts,inbox}`, comment moderation routes (`/facebook/accounts/:accountId/posts`, `/facebook/accounts/:accountId/posts/:postId/comments`, etc.), Meta Data Deletion callback endpoints (`/facebook/data-deletion`, `/auth/facebook/data-deletion`), and the signed `/api/webhooks/facebook` listener. Receipts for known Pages are saved before acknowledgment.
+  - `facebook-webhook.worker.ts` claims due receipts in a transaction, deduplicates provider message IDs, and retries failed work with backoff. Successful receipts retain a payload hash and discard the raw payload. The worker notifies the store owner over the shared inbox WebSocket after commit.
+  - `facebook-inbox.service.ts` scopes Messenger conversations and messages to the Page's workspace owner, tracks unread counts, and sends text replies with the Page token within the standard reply window.
+  - `FacebookAccount`, `FacebookOAuthState`, and `FacebookWebhookEvent` are defined by additive migrations. The store-admin Integrations page mounts `FacebookPagesCard.tsx`.
+  - `FacebookConversation` and `FacebookMessage` hold Messenger thread history. Store Admin → Social Inbox uses Instagram, Messenger, and Facebook Comments tabs at `/store-admin/instagram-chat` and dedicated route `/store-admin/facebook-comments`.
+- **`modules/social-publishing/`**:
+  - `social-publishing.client.ts` implements Meta Graph API v21.0 publishing adapters for Facebook Pages (`POST /{page_id}/feed`, `POST /{page_id}/photos`) and Instagram Business accounts using the 2-step Container API (`POST /{ig_user_id}/media` -> `POST /{ig_user_id}/media_publish`).
+  - `social-publishing.service.ts` manages post drafts, multi-channel target validation, decrypted token resolution, idempotent publishing executions, and live permalink resolution.
+  - `social-publishing.routes.ts` mounts endpoints under `/api/v1/social/publishing/{accounts,posts}`.
+  - Frontend composer available at `/store-admin/publishing` and in navigation.
+- **`modules/social-insights/`**:
+  - `social-insights.client.ts` queries Meta Graph API v21.0 native Page insights (`page_impressions`, `page_post_engagements`, `page_views_total`, `page_daily_follows_unique`) and Instagram Business insights (`impressions`, `reach`, `profile_views`, post-level `saved`, `shares`), gracefully handling unavailable metrics without fabricating zero values.
+  - `social-insights.service.ts` validates tenant authorization, decrypts Page/Instagram tokens, fetches insights, and stores snapshots in `SocialInsightSnapshot`.
+  - `social-insights.routes.ts` mounts endpoints under `/api/v1/social/insights/{accounts,facebook/:accountId,instagram/:accountId,instagram/:accountId/media/:mediaId}`.
+  - Frontend dashboard available at `/store-admin/social-insights` and in navigation.
 - **`modules/customer/`**:
   - `customer.routes.ts`, `service.ts`, `schema.ts`: Customer advocate portal API (profile, points, milestone claims, reward redemptions).
 - **`modules/contact-inquiries/`**:
@@ -262,11 +287,12 @@ Located at `backend/prisma/schema.prisma`, backed by PostgreSQL.
 - **`features/notifications/`**:
   - In-app notification bell, list popover, and unread badge.
 - **`features/instagram-direct-inbox/`**:
+  - `api/useInstagramInboxSocket.ts`: Authenticates a WebSocket and refreshes conversation queries on updates or reconnection.
   - `pages/InstagramDirectInboxPage.tsx`: Creator direct messaging inbox with thread list, search, message bubbles, and real-time status. Updated with safe optional chaining on `item.influencer?.displayName` to prevent crashes when threads originate from partner accounts or lack an attached influencer.
   - `api/instagram-direct-inbox.api.ts`: Typed API client for conversation fetching and message sending with nullable `influencer` typing.
 - **`features/instagram-partner/`**:
   - `pages/InstagramPartnerStudioPage.tsx`: Full-featured interactive studio and testing laboratory for Instagram partner accounts. Includes two-way direct message chat with live 24h window timer, comment rule builder with trigger simulator, inbound DM simulator, analytics stat cards, and real-time execution logs. Supported across Store Admin, Platform Admin, and Influencer roles, with one-click "My ID" and "Demo" toggle buttons.
-  - `api/instagram-partner.api.ts`: Typed API client connecting to `/api/v1/external/instagram/*` and simulation endpoints using partner `x-api-key`.
+  - `api/instagram-partner.api.ts`: Typed API client using the session JWT to call `/api/v1/studio/instagram/*` for the signed-in user.
 - **`features/chat/`**:
   - Unified chat UI components.
 - **Navigation Configuration**:
@@ -331,7 +357,7 @@ Located at `backend/prisma/schema.prisma`, backed by PostgreSQL.
 
 ### 5.1 Instagram Comment-to-DM Referral Automation
 1. **Rule Setup**: Creator selects an Instagram post, defines keywords (e.g. `"link"`, `"shop"`), specifies matching options (whole-word vs any-comment), and writes a DM template with a referral link.
-2. **Webhook Ingestion**: Follower comments on the post. Instagram sends a webhook to `POST /api/v1/instagram/webhook`.
+2. **Webhook Ingestion**: Follower comments on the post. Instagram sends a webhook to `POST /api/webhooks/instagram`.
 3. **Deduplication**: Backend computes SHA-256 payload hash and records `InstagramWebhookDelivery`.
 4. **Keyword Matching**: System matches the comment text against active rules in `InstagramAutomation`.
 5. **DM Dispatch**: If matched, system calls Instagram Graph API to send the DM with the creator's tracked affiliate URL (`/s/:slug`).
@@ -363,7 +389,7 @@ Located at `backend/prisma/schema.prisma`, backed by PostgreSQL.
 6. **Redemption**: Advocate claims vouchers or payout requests in `CustomerRewardClaim`.
 
 ### 5.4 MegaChat External Partner Integration & Comment Automation Engine
-1. **Meta OAuth & Token Setup**: Partner requests connect URL (`GET /api/v1/external/instagram/connect-url`). User authenticates with Meta, granting approved permissions (`instagram_business_manage_comments`, `instagram_manage_messages`, `instagram_basic`, `instagram_business_basic`). Code is exchanged (`POST /api/v1/external/instagram/connect-account`) and Page Access Token is stored with AES-256-GCM encryption in `InstagramAccount`.
+1. **Meta OAuth & Token Setup**. The partner requests an authorization URL with an allowlisted redirect URI, then exchanges the returned code and single-use state. The API verifies the Page token and linked Instagram account and encrypts the token before storing it.
 2. **Rule Configuration**: Partner defines comment automation rules (`POST /api/v1/external/instagram/rules`) with `targetPostId` (specific media ID or `ALL_POSTS`), `matchType` (`ANY`, `EXACT`, `CONTAINS`, `REGEX`), `keywords`, a pool of randomized `publicReplies`, and a `dmMessage` supporting variable interpolation (`{{link}}`, `{{username}}`).
 3. **Real-time Webhook Receiver**:
    - Meta delivers comment events to `POST /api/webhooks/instagram` or `POST /webhooks/instagram` with HMAC-SHA256 signature (`X-Hub-Signature-256`).
@@ -387,10 +413,7 @@ Located at `backend/prisma/schema.prisma`, backed by PostgreSQL.
    - Locates or creates `InstagramDirectConversation`, linking both `tenantId` and `influencerId`.
    - Sets `windowExpiresAt = eventTimestamp + 24 hours` to enforce Meta's standard 24-hour messaging window.
    - Records incoming message in `InstagramDirectMessage` deduplicated by `mid`.
-5. **Outbound Messaging**:
-   - Within the 24-hour window: Dispatches direct message via `POST https://graph.facebook.com/v21.0/me/messages`.
-   - Outside the 24-hour window: Dispatches message with the Meta `HUMAN_AGENT` messaging tag (7-day window) or prompts operator that window has elapsed.
-   - Supports text messages as well as media attachments (`image`, `video`, `audio`, `file`).
+5. **Outbound Messaging**. The dashboard replies with text through the account that owns the conversation and rejects sends after the stored reply window closes. The partner API supports media within the standard reply window. Extended-window Human Agent sends are disabled pending separate feature verification.
 
 ---
 
@@ -419,10 +442,10 @@ Located at `backend/prisma/schema.prisma`, backed by PostgreSQL.
 | | `GET /api/v1/influencer/earnings` | Influencer | Commission ledger and payout history. |
 | | `GET /api/v1/influencer/products` | Influencer | Assigned products available for promotion. |
 | | `GET /api/v1/influencer/orders` | Influencer | Attributed customer orders. |
+| **Instagram DM Inbox** | `GET /api/v1/instagram-direct-inbox` | Influencer / Store | Search and paginate authorized DM conversations. |
+| | `GET/POST /api/v1/instagram-direct-inbox/:conversationId/messages` | Influencer / Store | Page through history or send a text reply within the reply window. |
 | **Instagram** | `GET /api/v1/instagram/connect` | Influencer | Initiate Instagram OAuth authorization code flow. |
 | | `GET /api/v1/instagram/callback` | Public | Exchange code for long-lived access token. |
-| | `GET /api/v1/instagram/webhook` | Public | Meta webhook verification handshake. |
-| | `POST /api/v1/instagram/webhook` | Public | Meta webhook receiver for comments and mentions. |
 | | `GET /api/v1/instagram-automations` | Influencer | List active comment-to-DM rules. |
 | | `POST /api/v1/instagram-automations` | Influencer | Create new keyword trigger rule. |
 | | `GET /api/v1/instagram-inbox/conversations` | Influencer / Store | List comment conversation threads. |
@@ -437,7 +460,7 @@ Located at `backend/prisma/schema.prisma`, backed by PostgreSQL.
 | | `GET /api/v1/admin/stores` | Super Admin | List and manage all registered stores. |
 | | `GET /api/v1/admin/influencers` | Super Admin | Creator verification directory. |
 | **External Partner** | `GET /api/v1/external/instagram/status` | `x-api-key` | Query connection state, username, business account ID, active rules count. |
-| | `GET /api/v1/external/instagram/connect-url` | `x-api-key` | Generate Meta OAuth dialog URL with approved permissions (`instagram_business_manage_comments`, `instagram_manage_messages`, `instagram_basic`, `instagram_business_basic`), optional `scope` override, and tenant state. |
+| | `GET /api/v1/external/instagram/connect-url` | `x-api-key` | Generate a Facebook Login dialog with server-configured scopes, a registered redirect, and single-use state. |
 | | `POST /api/v1/external/instagram/connect-account` | `x-api-key` | Exchange OAuth authorization code or connect Page token directly. |
 | | `GET /api/v1/external/instagram/posts` | `x-api-key` | Fetch recent Instagram media reels/posts via Graph API v21.0. |
 | | `GET /api/v1/external/instagram/rules` | `x-api-key` | List all comment automation rules configured for tenant. |
@@ -448,7 +471,7 @@ Located at `backend/prisma/schema.prisma`, backed by PostgreSQL.
 | | `GET /api/v1/external/instagram/conversations` | `x-api-key` | List active two-way conversation threads with 24h window status. |
 | | `GET /api/v1/external/instagram/conversations/:conversationId/messages` | `x-api-key` | Fetch paginated chat history for conversation thread. |
 | | `POST /api/v1/external/instagram/conversations/:conversationId/messages` | `x-api-key` | Send outbound direct message reply via Meta Graph API v21.0. |
-| | `POST /api/v1/external/instagram/messages/send` | `x-api-key` | Send direct message to Instagram recipient ID directly. |
+| | `POST /api/v1/external/instagram/messages/send` | `x-api-key` | Reply to an Instagram recipient with a matching conversation and open reply window. |
 | | `POST /api/v1/external/instagram/simulate/comment` | `x-api-key` | Test simulator to trigger comment automation rules without real Instagram events. |
 | | `POST /api/v1/external/instagram/simulate/message` | `x-api-key` | Test simulator to trigger direct messaging flow with test payloads. |
 | **Meta Webhooks** | `GET /api/webhooks/instagram` | Public (Token) | Meta webhook verification handshake (`hub.challenge`). |

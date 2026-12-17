@@ -13,6 +13,7 @@ import { Route as IndexRouteImport } from './routes/index'
 import { Route as AdminRouteImport } from './routes/admin'
 import { Route as ContactRouteImport } from './routes/contact'
 import { Route as DataDeletionRouteImport } from './routes/data-deletion'
+import { Route as DataDeletionStatusRouteImport } from './routes/data-deletion-status'
 import { Route as InfluencerRouteImport } from './routes/influencer'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as PrivacyPolicyRouteImport } from './routes/privacy-policy'
@@ -57,7 +58,6 @@ import { Route as InfluencerHelpRouteImport } from './routes/influencer/help'
 import { Route as InfluencerInstagramAutomationRouteImport } from './routes/influencer/instagram-automation'
 import { Route as InfluencerInstagramChatRouteImport } from './routes/influencer/instagram-chat'
 import { Route as InfluencerInstagramInboxRouteImport } from './routes/influencer/instagram-inbox'
-import { Route as InfluencerInstagramPartnerRouteImport } from './routes/influencer/instagram-partner'
 import { Route as InfluencerLinksRouteImport } from './routes/influencer/links'
 import { Route as InfluencerNotificationsRouteImport } from './routes/influencer/notifications'
 import { Route as InfluencerOrdersRouteImport } from './routes/influencer/orders'
@@ -80,6 +80,7 @@ import { Route as StoreAdminCustomersRouteImport } from './routes/store-admin/cu
 import { Route as StoreAdminDashboardRouteImport } from './routes/store-admin/dashboard'
 import { Route as StoreAdminDiscountsRouteImport } from './routes/store-admin/discounts'
 import { Route as StoreAdminDocsRouteImport } from './routes/store-admin/docs'
+import { Route as StoreAdminFacebookCommentsRouteImport } from './routes/store-admin/facebook-comments'
 import { Route as StoreAdminHelpRouteImport } from './routes/store-admin/help'
 import { Route as StoreAdminInstagramChatRouteImport } from './routes/store-admin/instagram-chat'
 import { Route as StoreAdminInstagramInboxRouteImport } from './routes/store-admin/instagram-inbox'
@@ -87,8 +88,10 @@ import { Route as StoreAdminInstagramPartnerRouteImport } from './routes/store-a
 import { Route as StoreAdminIntegrationsRouteImport } from './routes/store-admin/integrations'
 import { Route as StoreAdminOrdersRouteImport } from './routes/store-admin/orders'
 import { Route as StoreAdminProductsRouteImport } from './routes/store-admin/products'
+import { Route as StoreAdminPublishingRouteImport } from './routes/store-admin/publishing'
 import { Route as StoreAdminReportsRouteImport } from './routes/store-admin/reports'
 import { Route as StoreAdminSettingsRouteImport } from './routes/store-admin/settings'
+import { Route as StoreAdminSocialInsightsRouteImport } from './routes/store-admin/social-insights'
 import { Route as StoreAdminStoreRouteImport } from './routes/store-admin/store'
 import { Route as StoreLoginRouteImport } from './routes/store/login'
 import { Route as StoreRegisterRouteImport } from './routes/store/register'
@@ -129,6 +132,11 @@ const ContactRoute = ContactRouteImport.update({
 const DataDeletionRoute = DataDeletionRouteImport.update({
   id: '/data-deletion',
   path: '/data-deletion',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DataDeletionStatusRoute = DataDeletionStatusRouteImport.update({
+  id: '/data-deletion-status',
+  path: '/data-deletion-status',
   getParentRoute: () => rootRouteImport,
 } as any)
 const InfluencerRoute = InfluencerRouteImport.update({
@@ -353,12 +361,6 @@ const InfluencerInstagramInboxRoute =
     path: '/instagram-inbox',
     getParentRoute: () => InfluencerRoute,
   } as any)
-const InfluencerInstagramPartnerRoute =
-  InfluencerInstagramPartnerRouteImport.update({
-    id: '/instagram-partner',
-    path: '/instagram-partner',
-    getParentRoute: () => InfluencerRoute,
-  } as any)
 const InfluencerLinksRoute = InfluencerLinksRouteImport.update({
   id: '/links',
   path: '/links',
@@ -471,6 +473,12 @@ const StoreAdminDocsRoute = StoreAdminDocsRouteImport.update({
   path: '/docs',
   getParentRoute: () => StoreAdminRoute,
 } as any)
+const StoreAdminFacebookCommentsRoute =
+  StoreAdminFacebookCommentsRouteImport.update({
+    id: '/facebook-comments',
+    path: '/facebook-comments',
+    getParentRoute: () => StoreAdminRoute,
+  } as any)
 const StoreAdminHelpRoute = StoreAdminHelpRouteImport.update({
   id: '/help',
   path: '/help',
@@ -508,6 +516,11 @@ const StoreAdminProductsRoute = StoreAdminProductsRouteImport.update({
   path: '/products',
   getParentRoute: () => StoreAdminRoute,
 } as any)
+const StoreAdminPublishingRoute = StoreAdminPublishingRouteImport.update({
+  id: '/publishing',
+  path: '/publishing',
+  getParentRoute: () => StoreAdminRoute,
+} as any)
 const StoreAdminReportsRoute = StoreAdminReportsRouteImport.update({
   id: '/reports',
   path: '/reports',
@@ -518,6 +531,12 @@ const StoreAdminSettingsRoute = StoreAdminSettingsRouteImport.update({
   path: '/settings',
   getParentRoute: () => StoreAdminRoute,
 } as any)
+const StoreAdminSocialInsightsRoute =
+  StoreAdminSocialInsightsRouteImport.update({
+    id: '/social-insights',
+    path: '/social-insights',
+    getParentRoute: () => StoreAdminRoute,
+  } as any)
 const StoreAdminStoreRoute = StoreAdminStoreRouteImport.update({
   id: '/store',
   path: '/store',
@@ -641,6 +660,7 @@ export interface FileRoutesByFullPath {
   '/admin': typeof AdminRouteWithChildren
   '/contact': typeof ContactRoute
   '/data-deletion': typeof DataDeletionRoute
+  '/data-deletion-status': typeof DataDeletionStatusRoute
   '/influencer': typeof InfluencerRouteWithChildren
   '/login': typeof LoginRoute
   '/privacy-policy': typeof PrivacyPolicyRoute
@@ -683,7 +703,6 @@ export interface FileRoutesByFullPath {
   '/influencer/instagram-automation': typeof InfluencerInstagramAutomationRouteWithChildren
   '/influencer/instagram-chat': typeof InfluencerInstagramChatRoute
   '/influencer/instagram-inbox': typeof InfluencerInstagramInboxRoute
-  '/influencer/instagram-partner': typeof InfluencerInstagramPartnerRoute
   '/influencer/links': typeof InfluencerLinksRoute
   '/influencer/notifications': typeof InfluencerNotificationsRoute
   '/influencer/orders': typeof InfluencerOrdersRoute
@@ -705,6 +724,7 @@ export interface FileRoutesByFullPath {
   '/store-admin/dashboard': typeof StoreAdminDashboardRoute
   '/store-admin/discounts': typeof StoreAdminDiscountsRoute
   '/store-admin/docs': typeof StoreAdminDocsRoute
+  '/store-admin/facebook-comments': typeof StoreAdminFacebookCommentsRoute
   '/store-admin/help': typeof StoreAdminHelpRoute
   '/store-admin/instagram-chat': typeof StoreAdminInstagramChatRoute
   '/store-admin/instagram-inbox': typeof StoreAdminInstagramInboxRoute
@@ -712,8 +732,10 @@ export interface FileRoutesByFullPath {
   '/store-admin/integrations': typeof StoreAdminIntegrationsRoute
   '/store-admin/orders': typeof StoreAdminOrdersRouteWithChildren
   '/store-admin/products': typeof StoreAdminProductsRouteWithChildren
+  '/store-admin/publishing': typeof StoreAdminPublishingRoute
   '/store-admin/reports': typeof StoreAdminReportsRoute
   '/store-admin/settings': typeof StoreAdminSettingsRoute
+  '/store-admin/social-insights': typeof StoreAdminSocialInsightsRoute
   '/store-admin/store': typeof StoreAdminStoreRoute
   '/store/login': typeof StoreLoginRoute
   '/store/register': typeof StoreRegisterRoute
@@ -743,6 +765,7 @@ export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/contact': typeof ContactRoute
   '/data-deletion': typeof DataDeletionRoute
+  '/data-deletion-status': typeof DataDeletionStatusRoute
   '/login': typeof LoginRoute
   '/privacy-policy': typeof PrivacyPolicyRoute
   '/register': typeof RegisterRoute
@@ -780,7 +803,6 @@ export interface FileRoutesByTo {
   '/influencer/help': typeof InfluencerHelpRoute
   '/influencer/instagram-chat': typeof InfluencerInstagramChatRoute
   '/influencer/instagram-inbox': typeof InfluencerInstagramInboxRoute
-  '/influencer/instagram-partner': typeof InfluencerInstagramPartnerRoute
   '/influencer/links': typeof InfluencerLinksRoute
   '/influencer/notifications': typeof InfluencerNotificationsRoute
   '/influencer/orders': typeof InfluencerOrdersRoute
@@ -799,13 +821,16 @@ export interface FileRoutesByTo {
   '/store-admin/dashboard': typeof StoreAdminDashboardRoute
   '/store-admin/discounts': typeof StoreAdminDiscountsRoute
   '/store-admin/docs': typeof StoreAdminDocsRoute
+  '/store-admin/facebook-comments': typeof StoreAdminFacebookCommentsRoute
   '/store-admin/help': typeof StoreAdminHelpRoute
   '/store-admin/instagram-chat': typeof StoreAdminInstagramChatRoute
   '/store-admin/instagram-inbox': typeof StoreAdminInstagramInboxRoute
   '/store-admin/instagram-partner': typeof StoreAdminInstagramPartnerRoute
   '/store-admin/integrations': typeof StoreAdminIntegrationsRoute
+  '/store-admin/publishing': typeof StoreAdminPublishingRoute
   '/store-admin/reports': typeof StoreAdminReportsRoute
   '/store-admin/settings': typeof StoreAdminSettingsRoute
+  '/store-admin/social-insights': typeof StoreAdminSocialInsightsRoute
   '/store-admin/store': typeof StoreAdminStoreRoute
   '/store/login': typeof StoreLoginRoute
   '/store/register': typeof StoreRegisterRoute
@@ -837,6 +862,7 @@ export interface FileRoutesById {
   '/admin': typeof AdminRouteWithChildren
   '/contact': typeof ContactRoute
   '/data-deletion': typeof DataDeletionRoute
+  '/data-deletion-status': typeof DataDeletionStatusRoute
   '/influencer': typeof InfluencerRouteWithChildren
   '/login': typeof LoginRoute
   '/privacy-policy': typeof PrivacyPolicyRoute
@@ -879,7 +905,6 @@ export interface FileRoutesById {
   '/influencer/instagram-automation': typeof InfluencerInstagramAutomationRouteWithChildren
   '/influencer/instagram-chat': typeof InfluencerInstagramChatRoute
   '/influencer/instagram-inbox': typeof InfluencerInstagramInboxRoute
-  '/influencer/instagram-partner': typeof InfluencerInstagramPartnerRoute
   '/influencer/links': typeof InfluencerLinksRoute
   '/influencer/notifications': typeof InfluencerNotificationsRoute
   '/influencer/orders': typeof InfluencerOrdersRoute
@@ -901,6 +926,7 @@ export interface FileRoutesById {
   '/store-admin/dashboard': typeof StoreAdminDashboardRoute
   '/store-admin/discounts': typeof StoreAdminDiscountsRoute
   '/store-admin/docs': typeof StoreAdminDocsRoute
+  '/store-admin/facebook-comments': typeof StoreAdminFacebookCommentsRoute
   '/store-admin/help': typeof StoreAdminHelpRoute
   '/store-admin/instagram-chat': typeof StoreAdminInstagramChatRoute
   '/store-admin/instagram-inbox': typeof StoreAdminInstagramInboxRoute
@@ -908,8 +934,10 @@ export interface FileRoutesById {
   '/store-admin/integrations': typeof StoreAdminIntegrationsRoute
   '/store-admin/orders': typeof StoreAdminOrdersRouteWithChildren
   '/store-admin/products': typeof StoreAdminProductsRouteWithChildren
+  '/store-admin/publishing': typeof StoreAdminPublishingRoute
   '/store-admin/reports': typeof StoreAdminReportsRoute
   '/store-admin/settings': typeof StoreAdminSettingsRoute
+  '/store-admin/social-insights': typeof StoreAdminSocialInsightsRoute
   '/store-admin/store': typeof StoreAdminStoreRoute
   '/store/login': typeof StoreLoginRoute
   '/store/register': typeof StoreRegisterRoute
@@ -942,6 +970,7 @@ export interface FileRouteTypes {
     | '/admin'
     | '/contact'
     | '/data-deletion'
+    | '/data-deletion-status'
     | '/influencer'
     | '/login'
     | '/privacy-policy'
@@ -984,7 +1013,6 @@ export interface FileRouteTypes {
     | '/influencer/instagram-automation'
     | '/influencer/instagram-chat'
     | '/influencer/instagram-inbox'
-    | '/influencer/instagram-partner'
     | '/influencer/links'
     | '/influencer/notifications'
     | '/influencer/orders'
@@ -1006,6 +1034,7 @@ export interface FileRouteTypes {
     | '/store-admin/dashboard'
     | '/store-admin/discounts'
     | '/store-admin/docs'
+    | '/store-admin/facebook-comments'
     | '/store-admin/help'
     | '/store-admin/instagram-chat'
     | '/store-admin/instagram-inbox'
@@ -1013,8 +1042,10 @@ export interface FileRouteTypes {
     | '/store-admin/integrations'
     | '/store-admin/orders'
     | '/store-admin/products'
+    | '/store-admin/publishing'
     | '/store-admin/reports'
     | '/store-admin/settings'
+    | '/store-admin/social-insights'
     | '/store-admin/store'
     | '/store/login'
     | '/store/register'
@@ -1044,6 +1075,7 @@ export interface FileRouteTypes {
     | '/'
     | '/contact'
     | '/data-deletion'
+    | '/data-deletion-status'
     | '/login'
     | '/privacy-policy'
     | '/register'
@@ -1081,7 +1113,6 @@ export interface FileRouteTypes {
     | '/influencer/help'
     | '/influencer/instagram-chat'
     | '/influencer/instagram-inbox'
-    | '/influencer/instagram-partner'
     | '/influencer/links'
     | '/influencer/notifications'
     | '/influencer/orders'
@@ -1100,13 +1131,16 @@ export interface FileRouteTypes {
     | '/store-admin/dashboard'
     | '/store-admin/discounts'
     | '/store-admin/docs'
+    | '/store-admin/facebook-comments'
     | '/store-admin/help'
     | '/store-admin/instagram-chat'
     | '/store-admin/instagram-inbox'
     | '/store-admin/instagram-partner'
     | '/store-admin/integrations'
+    | '/store-admin/publishing'
     | '/store-admin/reports'
     | '/store-admin/settings'
+    | '/store-admin/social-insights'
     | '/store-admin/store'
     | '/store/login'
     | '/store/register'
@@ -1137,6 +1171,7 @@ export interface FileRouteTypes {
     | '/admin'
     | '/contact'
     | '/data-deletion'
+    | '/data-deletion-status'
     | '/influencer'
     | '/login'
     | '/privacy-policy'
@@ -1179,7 +1214,6 @@ export interface FileRouteTypes {
     | '/influencer/instagram-automation'
     | '/influencer/instagram-chat'
     | '/influencer/instagram-inbox'
-    | '/influencer/instagram-partner'
     | '/influencer/links'
     | '/influencer/notifications'
     | '/influencer/orders'
@@ -1201,6 +1235,7 @@ export interface FileRouteTypes {
     | '/store-admin/dashboard'
     | '/store-admin/discounts'
     | '/store-admin/docs'
+    | '/store-admin/facebook-comments'
     | '/store-admin/help'
     | '/store-admin/instagram-chat'
     | '/store-admin/instagram-inbox'
@@ -1208,8 +1243,10 @@ export interface FileRouteTypes {
     | '/store-admin/integrations'
     | '/store-admin/orders'
     | '/store-admin/products'
+    | '/store-admin/publishing'
     | '/store-admin/reports'
     | '/store-admin/settings'
+    | '/store-admin/social-insights'
     | '/store-admin/store'
     | '/store/login'
     | '/store/register'
@@ -1241,6 +1278,7 @@ export interface RootRouteChildren {
   AdminRoute: typeof AdminRouteWithChildren
   ContactRoute: typeof ContactRoute
   DataDeletionRoute: typeof DataDeletionRoute
+  DataDeletionStatusRoute: typeof DataDeletionStatusRoute
   InfluencerRoute: typeof InfluencerRouteWithChildren
   LoginRoute: typeof LoginRoute
   PrivacyPolicyRoute: typeof PrivacyPolicyRoute
@@ -1280,6 +1318,13 @@ declare module '@tanstack/react-router' {
       path: '/data-deletion'
       fullPath: '/data-deletion'
       preLoaderRoute: typeof DataDeletionRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/data-deletion-status': {
+      id: '/data-deletion-status'
+      path: '/data-deletion-status'
+      fullPath: '/data-deletion-status'
+      preLoaderRoute: typeof DataDeletionStatusRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/influencer': {
@@ -1590,13 +1635,6 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof InfluencerInstagramInboxRouteImport
       parentRoute: typeof InfluencerRoute
     }
-    '/influencer/instagram-partner': {
-      id: '/influencer/instagram-partner'
-      path: '/instagram-partner'
-      fullPath: '/influencer/instagram-partner'
-      preLoaderRoute: typeof InfluencerInstagramPartnerRouteImport
-      parentRoute: typeof InfluencerRoute
-    }
     '/influencer/links': {
       id: '/influencer/links'
       path: '/links'
@@ -1751,6 +1789,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof StoreAdminDocsRouteImport
       parentRoute: typeof StoreAdminRoute
     }
+    '/store-admin/facebook-comments': {
+      id: '/store-admin/facebook-comments'
+      path: '/facebook-comments'
+      fullPath: '/store-admin/facebook-comments'
+      preLoaderRoute: typeof StoreAdminFacebookCommentsRouteImport
+      parentRoute: typeof StoreAdminRoute
+    }
     '/store-admin/help': {
       id: '/store-admin/help'
       path: '/help'
@@ -1800,6 +1845,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof StoreAdminProductsRouteImport
       parentRoute: typeof StoreAdminRoute
     }
+    '/store-admin/publishing': {
+      id: '/store-admin/publishing'
+      path: '/publishing'
+      fullPath: '/store-admin/publishing'
+      preLoaderRoute: typeof StoreAdminPublishingRouteImport
+      parentRoute: typeof StoreAdminRoute
+    }
     '/store-admin/reports': {
       id: '/store-admin/reports'
       path: '/reports'
@@ -1812,6 +1864,13 @@ declare module '@tanstack/react-router' {
       path: '/settings'
       fullPath: '/store-admin/settings'
       preLoaderRoute: typeof StoreAdminSettingsRouteImport
+      parentRoute: typeof StoreAdminRoute
+    }
+    '/store-admin/social-insights': {
+      id: '/store-admin/social-insights'
+      path: '/social-insights'
+      fullPath: '/store-admin/social-insights'
+      preLoaderRoute: typeof StoreAdminSocialInsightsRouteImport
       parentRoute: typeof StoreAdminRoute
     }
     '/store-admin/store': {
@@ -2083,7 +2142,6 @@ interface InfluencerRouteChildren {
   InfluencerInstagramAutomationRoute: typeof InfluencerInstagramAutomationRouteWithChildren
   InfluencerInstagramChatRoute: typeof InfluencerInstagramChatRoute
   InfluencerInstagramInboxRoute: typeof InfluencerInstagramInboxRoute
-  InfluencerInstagramPartnerRoute: typeof InfluencerInstagramPartnerRoute
   InfluencerLinksRoute: typeof InfluencerLinksRoute
   InfluencerNotificationsRoute: typeof InfluencerNotificationsRoute
   InfluencerOrdersRoute: typeof InfluencerOrdersRoute
@@ -2107,7 +2165,6 @@ const InfluencerRouteChildren: InfluencerRouteChildren = {
     InfluencerInstagramAutomationRouteWithChildren,
   InfluencerInstagramChatRoute: InfluencerInstagramChatRoute,
   InfluencerInstagramInboxRoute: InfluencerInstagramInboxRoute,
-  InfluencerInstagramPartnerRoute: InfluencerInstagramPartnerRoute,
   InfluencerLinksRoute: InfluencerLinksRoute,
   InfluencerNotificationsRoute: InfluencerNotificationsRoute,
   InfluencerOrdersRoute: InfluencerOrdersRoute,
@@ -2204,6 +2261,7 @@ interface StoreAdminRouteChildren {
   StoreAdminDashboardRoute: typeof StoreAdminDashboardRoute
   StoreAdminDiscountsRoute: typeof StoreAdminDiscountsRoute
   StoreAdminDocsRoute: typeof StoreAdminDocsRoute
+  StoreAdminFacebookCommentsRoute: typeof StoreAdminFacebookCommentsRoute
   StoreAdminHelpRoute: typeof StoreAdminHelpRoute
   StoreAdminInstagramChatRoute: typeof StoreAdminInstagramChatRoute
   StoreAdminInstagramInboxRoute: typeof StoreAdminInstagramInboxRoute
@@ -2211,8 +2269,10 @@ interface StoreAdminRouteChildren {
   StoreAdminIntegrationsRoute: typeof StoreAdminIntegrationsRoute
   StoreAdminOrdersRoute: typeof StoreAdminOrdersRouteWithChildren
   StoreAdminProductsRoute: typeof StoreAdminProductsRouteWithChildren
+  StoreAdminPublishingRoute: typeof StoreAdminPublishingRoute
   StoreAdminReportsRoute: typeof StoreAdminReportsRoute
   StoreAdminSettingsRoute: typeof StoreAdminSettingsRoute
+  StoreAdminSocialInsightsRoute: typeof StoreAdminSocialInsightsRoute
   StoreAdminStoreRoute: typeof StoreAdminStoreRoute
   StoreAdminIndexRoute: typeof StoreAdminIndexRoute
 }
@@ -2231,6 +2291,7 @@ const StoreAdminRouteChildren: StoreAdminRouteChildren = {
   StoreAdminDashboardRoute: StoreAdminDashboardRoute,
   StoreAdminDiscountsRoute: StoreAdminDiscountsRoute,
   StoreAdminDocsRoute: StoreAdminDocsRoute,
+  StoreAdminFacebookCommentsRoute: StoreAdminFacebookCommentsRoute,
   StoreAdminHelpRoute: StoreAdminHelpRoute,
   StoreAdminInstagramChatRoute: StoreAdminInstagramChatRoute,
   StoreAdminInstagramInboxRoute: StoreAdminInstagramInboxRoute,
@@ -2238,8 +2299,10 @@ const StoreAdminRouteChildren: StoreAdminRouteChildren = {
   StoreAdminIntegrationsRoute: StoreAdminIntegrationsRoute,
   StoreAdminOrdersRoute: StoreAdminOrdersRouteWithChildren,
   StoreAdminProductsRoute: StoreAdminProductsRouteWithChildren,
+  StoreAdminPublishingRoute: StoreAdminPublishingRoute,
   StoreAdminReportsRoute: StoreAdminReportsRoute,
   StoreAdminSettingsRoute: StoreAdminSettingsRoute,
+  StoreAdminSocialInsightsRoute: StoreAdminSocialInsightsRoute,
   StoreAdminStoreRoute: StoreAdminStoreRoute,
   StoreAdminIndexRoute: StoreAdminIndexRoute,
 }
@@ -2253,6 +2316,7 @@ const rootRouteChildren: RootRouteChildren = {
   AdminRoute: AdminRouteWithChildren,
   ContactRoute: ContactRoute,
   DataDeletionRoute: DataDeletionRoute,
+  DataDeletionStatusRoute: DataDeletionStatusRoute,
   InfluencerRoute: InfluencerRouteWithChildren,
   LoginRoute: LoginRoute,
   PrivacyPolicyRoute: PrivacyPolicyRoute,

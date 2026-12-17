@@ -272,14 +272,22 @@ export function verifyWebhookSignature(rawBody: Buffer, header: string | undefin
 }
 
 /** Forwards the exact verified Meta payload to the opted-in local ngrok API. */
-export async function forwardWebhookToLocal(rawBody: Buffer, signature: string | undefined) {
-  if (!config.localWebhookUrl) return false;
+export async function forwardWebhookToLocal(
+  rawBody: Buffer,
+  signature: string | undefined,
+  targetPath = '/webhooks/instagram'
+) {
+  const origin = config.localWebhookOrigin || (config.localWebhookUrl ? new URL(config.localWebhookUrl).origin : undefined);
+  if (!origin) return false;
+
+  const cleanPath = targetPath.startsWith('/') ? targetPath : `/${targetPath}`;
+  const targetUrl = `${origin}${cleanPath}`;
 
   // Copy into a standard Uint8Array while preserving every signed byte.
   const body = new Uint8Array(rawBody.byteLength);
   body.set(rawBody);
 
-  const response = await fetch(config.localWebhookUrl, {
+  const response = await fetch(targetUrl, {
     method: 'POST',
     headers: {
       'content-type': 'application/json',

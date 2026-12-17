@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 
 import { decryptToken } from '../instagram/instagram.crypto.js';
 import { sendInstagramPrivateReply } from '../instagram/instagram.client.js';
+import { getAvailableAutomationSlug, renderAutomationProductMessage } from './instagram-automation-product.js';
 
 type MetaCommentEvent = {
   commentId: string;
@@ -235,11 +236,15 @@ async function processCommentEvent(app: FastifyInstance, event: MetaCommentEvent
 
     try {
       const replyInstagramAccountId = event.instagramAccountId ?? connection.instagramUserId;
+      const slug = automation.affiliateLinkId
+        ? await getAvailableAutomationSlug(app.prisma, automation.affiliateLinkId, automation.influencerId)
+        : undefined;
+      const message = renderAutomationProductMessage(personaliseMessage(automation.dmMessage, event.commenterName), slug);
       const result = await sendInstagramPrivateReply(
         decryptToken(connection.encryptedAccessToken),
         replyInstagramAccountId,
         event.commentId,
-        personaliseMessage(automation.dmMessage, event.commenterName),
+        message,
       );
       await app.prisma.instagramAutomationDelivery.update({
         where: { id: delivery.id },

@@ -1,41 +1,296 @@
-import { useEffect, useMemo, useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Instagram, MessageCircle, RefreshCw, Send, UserRound } from "lucide-react";
+import { useEffect, useState } from "react";
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ApiError } from "@/lib/api/api-error";
+import { RefreshCw, Send } from "lucide-react";
 import { PageHeader } from "@/components/app/PageHeader";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
-import { getInstagramDirectInbox, sendInstagramDirectInboxMessage, type InstagramDirectConversation } from "../api/instagram-direct-inbox.api";
+import { useAuthStore } from "@/stores/auth-store";
+import { SocialSavedReplies, SocialThreadTools } from "@/features/social-inbox/SocialInboxTools";
+import { useInstagramInboxSocket } from "../api/useInstagramInboxSocket";
+import {
+  getInstagramDirectInbox,
+  getInstagramDirectMessages,
+  sendInstagramDirectInboxMessage,
+  type InstagramDirectConversation,
+  type InstagramDirectMessage,
+} from "../api/instagram-direct-inbox.api";
 
-export function InstagramDirectInboxPage({ role }: { role: "influencer" | "store-admin" }) {
-  const client = useQueryClient();
-  const [search, setSearch] = useState("");
-  const [selectedId, setSelectedId] = useState<string>();
-  const [message, setMessage] = useState("");
-  const query = useQuery({ queryKey: ["instagram-direct-inbox", role], queryFn: getInstagramDirectInbox });
-  const items = useMemo(() => (query.data ?? []).filter((item) =>
-    `${item.participantUsername ?? ""} ${item.instagramParticipantId} ${item.influencer?.displayName ?? ""} ${item.messages.at(-1)?.messageText ?? ""}`.toLowerCase().includes(search.toLowerCase()),
-  ), [query.data, search]);
-  useEffect(() => { if (!items.some((item) => item.id === selectedId)) setSelectedId(items[0]?.id); }, [items, selectedId]);
-  const selected = items.find((item) => item.id === selectedId);
-  const send = useMutation({
-    mutationFn: ({ id, text }: { id: string; text: string }) => sendInstagramDirectInboxMessage(id, text),
-    onSuccess: async () => { setMessage(""); await client.invalidateQueries({ queryKey: ["instagram-direct-inbox", role] }); },
-  });
-
-  return <div className="space-y-6">
-    <PageHeader title="Instagram Chat Inbox" description={role === "store-admin" ? "Reply to direct messages received by creators assigned to your store." : "Chat with customers who have messaged your Instagram account."} actions={<Button variant="outline" size="sm" onClick={() => void query.refetch()}><RefreshCw className={cn("h-4 w-4", query.isFetching && "animate-spin")} /> Refresh</Button>} />
-    <Card className="overflow-hidden shadow-card"><div className="grid min-h-[620px] lg:grid-cols-[360px_1fr]">
-      <aside className="border-r bg-muted/20"><div className="border-b p-4"><div className="flex items-center gap-2"><span className="grid h-9 w-9 place-items-center rounded-lg bg-primary/10 text-primary"><Instagram className="h-4 w-4" /></span><div><p className="font-semibold">Direct messages</p><p className="text-xs text-muted-foreground">Customers who messaged first</p></div></div><Input className="mt-4" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search chats..." /></div><div className="max-h-[620px] overflow-y-auto p-2">{items.map((item) => <ChatRow key={item.id} item={item} selected={item.id === selectedId} role={role} onClick={() => setSelectedId(item.id)} />)}{!query.isLoading && !items.length ? <p className="p-4 text-sm text-muted-foreground">No Instagram direct messages yet.</p> : null}</div></aside>
-      <main className="flex min-w-0 flex-col">{selected ? <><header className="flex items-center justify-between border-b p-5"><div><p className="font-semibold">{selected.participantUsername ? `@${selected.participantUsername}` : `User #${selected.instagramParticipantId.slice(-4)}`}</p><p className="mt-1 text-xs text-muted-foreground">Instagram account ID: <span className="font-mono">{selected.instagramParticipantId}</span></p><p className="mt-1 text-xs text-muted-foreground">Direct message conversation</p></div>{role === "store-admin" ? <Badge variant="outline">Replying as @{selected.influencer?.instagramConnection?.username ?? selected.influencer?.displayName ?? "Store"}</Badge> : null}</header><div className="flex-1 space-y-3 overflow-y-auto bg-muted/10 p-5">{selected.messages.map((item) => <div key={item.id} className={cn("max-w-xl rounded-2xl px-4 py-3 text-sm", item.direction === "OUTBOUND" ? "ml-auto rounded-tr-sm bg-primary text-primary-foreground" : "rounded-tl-sm border bg-card")}><p>{item.messageText}</p><p className={cn("mt-1 text-xs", item.direction === "OUTBOUND" ? "text-primary-foreground/70" : "text-muted-foreground")}>{new Date(item.sentAt).toLocaleString()}</p></div>)}</div><footer className="border-t p-4"><Textarea value={message} onChange={(event) => setMessage(event.target.value)} placeholder="Write a direct message..." maxLength={1000} className="min-h-24" /><div className="mt-3 flex justify-end"><Button disabled={!message.trim() || send.isPending} onClick={() => selected && send.mutate({ id: selected.id, text: message.trim() })}>{send.isPending ? "Sending..." : "Send message"}<Send className="h-4 w-4" /></Button></div>{send.error ? <p className="mt-2 text-sm text-destructive">{send.error instanceof Error ? send.error.message : "Unable to send message."}</p> : null}</footer></> : <div className="grid flex-1 place-items-center text-muted-foreground"><div className="text-center"><MessageCircle className="mx-auto h-10 w-10" /><p className="mt-3 text-sm">Select a direct-message conversation.</p></div></div>}</main>
-    </div></Card>
-  </div>;
+function participantName(thread: InstagramDirectConversation) {
+  return thread.participantUsername
+    ? `@${thread.participantUsername}`
+    : `User #${thread.instagramParticipantId.slice(-4)}`;
 }
 
-function ChatRow({ item, selected, role, onClick }: { item: InstagramDirectConversation; selected: boolean; role: "influencer" | "store-admin"; onClick: () => void }) {
-  const last = item.messages.at(-1);
-  return <button type="button" onClick={onClick} className={cn("w-full rounded-xl p-3 text-left", selected ? "bg-primary/10" : "hover:bg-muted")}><div className="flex gap-3"><span className="grid h-9 w-9 place-items-center rounded-full bg-fuchsia-500/10 text-fuchsia-600"><UserRound className="h-4 w-4" /></span><div className="min-w-0 flex-1"><div className="flex justify-between gap-2"><p className="truncate text-sm font-semibold">{item.participantUsername ? `@${item.participantUsername}` : `User #${item.instagramParticipantId.slice(-4)}`}</p><time className="text-[11px] text-muted-foreground">{new Date(item.lastMessageAt).toLocaleDateString()}</time></div><p className="mt-0.5 truncate font-mono text-[10px] text-muted-foreground">ID: {item.instagramParticipantId}</p><p className="mt-1 truncate text-sm text-muted-foreground">{last?.messageText}</p>{role === "store-admin" ? <p className="mt-1 text-xs text-primary">@{item.influencer?.instagramConnection?.username ?? item.influencer?.displayName}</p> : null}</div></div></button>;
+function sendErrorMessage(error: unknown) {
+  return error instanceof ApiError ? error.message : "Could not send this message.";
+}
+
+function MessageBubble({ message }: { message: InstagramDirectMessage }) {
+  const outbound = message.direction === "OUTBOUND";
+  const attachment =
+    message.mediaUrl && /^https?:\/\//i.test(message.mediaUrl) ? message.mediaUrl : null;
+  return (
+    <div
+      className={cn(
+        "max-w-xl rounded-2xl px-4 py-3 text-sm",
+        outbound ? "ml-auto bg-primary text-primary-foreground" : "border bg-card",
+      )}
+    >
+      {message.messageText && (
+        <p className="whitespace-pre-wrap break-words">{message.messageText}</p>
+      )}
+      {attachment && (
+        <a className="underline" href={attachment} target="_blank" rel="noreferrer">
+          Open {message.mediaType || "attachment"}
+        </a>
+      )}
+      {!attachment && !message.messageText && <p>Attachment unavailable</p>}
+      <time className="mt-1 block text-xs opacity-75" dateTime={message.sentAt}>
+        {new Date(message.sentAt).toLocaleString()}
+      </time>
+    </div>
+  );
+}
+
+export function InstagramDirectInboxPage({ role, focusId }: { role: "influencer" | "store-admin"; focusId?: string }) {
+  const client = useQueryClient();
+  const userId = useAuthStore((state) => state.user?.id);
+  const live = useInstagramInboxSocket(role);
+  const [searchInput, setSearchInput] = useState("");
+  const [search, setSearch] = useState("");
+  const [page, setPage] = useState(1);
+  const [selectedId, setSelectedId] = useState("");
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [now, setNow] = useState(Date.now);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setSearch(searchInput.trim());
+      setPage(1);
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [searchInput]);
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const listKey = ["instagram-direct-inbox", role, userId];
+  const list = useQuery({
+    queryKey: [...listKey, page, search, focusId],
+    queryFn: () => getInstagramDirectInbox(page, search, focusId),
+    enabled: Boolean(userId),
+  });
+  const selected = list.data?.items.find((item) => item.id === selectedId) ?? list.data?.items[0];
+  const id = selected?.id ?? "";
+  const historyKey = ["instagram-direct-messages", role, userId, id];
+  const history = useInfiniteQuery({
+    queryKey: historyKey,
+    queryFn: ({ pageParam }) => getInstagramDirectMessages(id, pageParam),
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (lastPage) => lastPage.nextCursor,
+    enabled: Boolean(id),
+  });
+  const messages = history.data?.pages.flatMap((item) => item.items).reverse() ?? [];
+  const send = useMutation({
+    mutationFn: ({ threadId, text }: { threadId: string; text: string; draft: string }) =>
+      sendInstagramDirectInboxMessage(threadId, text),
+    onSuccess: (_, { threadId, draft }) => {
+      setDrafts((current) =>
+        current[threadId] === draft ? { ...current, [threadId]: "" } : current,
+      );
+      void client.invalidateQueries({ queryKey: listKey });
+      void client.invalidateQueries({
+        queryKey: ["instagram-direct-messages", role, userId, threadId],
+      });
+    },
+  });
+  const draft = drafts[id] ?? "";
+  const windowOpen = Boolean(
+    selected?.windowExpiresAt && Date.parse(selected.windowExpiresAt) > now,
+  );
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        title="Instagram Chat Inbox"
+        description={
+          role === "store-admin"
+            ? "Reply to messages received by creators assigned to your store."
+            : "Reply to messages sent to your Instagram account."
+        }
+        actions={
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              void list.refetch();
+              if (id) void history.refetch();
+            }}
+          >
+            <RefreshCw
+              className={cn("h-4 w-4", (list.isFetching || history.isFetching) && "animate-spin")}
+            />{" "}
+            Refresh
+          </Button>
+        }
+      />
+      {!live && (
+        <p className="text-sm text-muted-foreground" role="status">
+          Live updates are disconnected. You can still refresh the inbox.
+        </p>
+      )}
+      <Card className="grid overflow-hidden lg:grid-cols-[320px_1fr]">
+        <aside className="border-b bg-muted/20 lg:border-b-0 lg:border-r">
+          <div className="border-b p-4">
+            <Input
+              aria-label="Search conversations"
+              value={searchInput}
+              onChange={(event) => setSearchInput(event.target.value)}
+              placeholder="Search chats and messages"
+              maxLength={100}
+            />
+          </div>
+          <div className="max-h-[520px] overflow-y-auto p-2">
+            {list.isPending && <p className="p-3 text-sm">Loading conversations…</p>}
+            {list.isError && (
+              <p role="alert" className="p-3 text-sm text-destructive">
+                Could not load conversations. Try Refresh.
+              </p>
+            )}
+            {list.isSuccess && !list.data.items.length && (
+              <p className="p-3 text-sm text-muted-foreground">
+                {search ? "No matching conversations." : "No Instagram direct messages yet."}
+              </p>
+            )}
+            {list.data?.items.map((thread) => (
+              <button
+                key={thread.id}
+                type="button"
+                aria-pressed={thread.id === id}
+                onClick={() => setSelectedId(thread.id)}
+                className={cn(
+                  "block w-full rounded-lg p-3 text-left hover:bg-muted",
+                  thread.id === id && "bg-primary/10",
+                )}
+              >
+                <span className="block truncate text-sm font-semibold">
+                  {participantName(thread)}
+                </span>
+                <span className="block truncate text-sm text-muted-foreground">
+                  {thread.messages[0]?.messageText ||
+                    (thread.messages[0]?.mediaUrl ? "Attachment" : "")}
+                </span>
+              </button>
+            ))}
+          </div>
+          {(page > 1 || list.data?.hasMore) && (
+            <div className="flex items-center justify-between border-t p-3">
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={page === 1}
+                onClick={() => setPage(page - 1)}
+              >
+                Previous
+              </Button>
+              <span className="text-sm">Page {page}</span>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={!list.data?.hasMore}
+                onClick={() => setPage(page + 1)}
+              >
+                Next
+              </Button>
+            </div>
+          )}
+        </aside>
+        <section className="flex min-h-[620px] min-w-0 flex-col">
+          {selected ? (
+            <>
+              <header className="border-b p-4">
+                <p className="font-semibold">{participantName(selected)}</p>
+                {role === "store-admin" && selected.influencer && (
+                  <p className="text-sm text-muted-foreground">
+                    Replying as{" "}
+                    {selected.influencer.instagramConnection?.username ??
+                      selected.influencer.displayName}
+                  </p>
+                )}
+              </header>
+              <SocialThreadTools key={id} channel="instagram" threadId={id} />
+              <div className="max-h-[520px] flex-1 space-y-3 overflow-y-auto bg-muted/10 p-4">
+                {history.isPending && <p className="text-sm">Loading messages…</p>}
+                {history.isError && (
+                  <p role="alert" className="text-sm text-destructive">
+                    Could not load messages. Try Refresh.
+                  </p>
+                )}
+                {history.hasNextPage && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={history.isFetching}
+                    onClick={() => void history.fetchNextPage()}
+                  >
+                    Load older messages
+                  </Button>
+                )}
+                {messages.map((message) => (
+                  <MessageBubble key={message.id} message={message} />
+                ))}
+              </div>
+              <form
+                className="border-t p-4"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  if (windowOpen && draft.trim() && !send.isPending)
+                    send.mutate({ threadId: id, text: draft.trim(), draft });
+                }}
+              >
+                {!windowOpen && (
+                  <p className="mb-2 text-sm text-muted-foreground">
+                    Reply window closed. The participant needs to message again to reopen it.
+                  </p>
+                )}
+                {windowOpen && <SocialSavedReplies onInsert={(text) => setDrafts((current) => ({ ...current, [id]: text }))} />}
+                <Textarea
+                  aria-label="Direct message"
+                  value={draft}
+                  onChange={(event) =>
+                    setDrafts((current) => ({ ...current, [id]: event.target.value }))
+                  }
+                  placeholder="Write a direct message…"
+                  maxLength={1000}
+                  disabled={!windowOpen}
+                />
+                {send.error && send.variables?.threadId === id && (
+                  <p role="alert" className="mt-2 text-sm text-destructive">
+                    {sendErrorMessage(send.error)}
+                  </p>
+                )}
+                <div className="mt-3 flex justify-end">
+                  <Button type="submit" disabled={!windowOpen || !draft.trim() || send.isPending}>
+                    {send.isPending && send.variables?.threadId === id
+                      ? "Sending…"
+                      : "Send message"}{" "}
+                    <Send className="h-4 w-4" />
+                  </Button>
+                </div>
+              </form>
+            </>
+          ) : (
+            <p className="m-auto p-4 text-sm text-muted-foreground">
+              Select a direct-message conversation.
+            </p>
+          )}
+        </section>
+      </Card>
+    </div>
+  );
 }

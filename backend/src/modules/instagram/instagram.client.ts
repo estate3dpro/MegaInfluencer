@@ -4,7 +4,7 @@ import { AppError } from '../../shared/errors/app-error.js';
 const oauthUrl = 'https://api.instagram.com/oauth/authorize';
 const tokenUrl = 'https://api.instagram.com/oauth/access_token';
 const graphUrl = 'https://graph.instagram.com';
-const messagingGraphUrl = 'https://graph.instagram.com/v23.0';
+const messagingGraphUrl = `${graphUrl}/${config.metaInstagramGraphVersion}`;
 
 type InstagramError = { error?: { message?: string; type?: string; code?: number } };
 
@@ -209,11 +209,11 @@ export async function sendInstagramDirectMessage(
 /** Look up a sender when Meta omitted its username from the webhook payload. */
 export async function getInstagramMessageSender(accessToken: string, messageId: string, expectedSenderId: string) {
   try {
-    // Primary: Query the user's IGSID node directly on Graph API v21.0
-    const url = new URL(`https://graph.facebook.com/v21.0/${encodeURIComponent(expectedSenderId)}`);
+    // Use the Instagram Login host for the Instagram-scoped user ID.
+    const url = new URL(`${messagingGraphUrl}/${encodeURIComponent(expectedSenderId)}`);
     url.searchParams.set('fields', 'name,username,profile_pic');
-    url.searchParams.set('access_token', accessToken.trim());
-    const response = await fetch(url, { signal: AbortSignal.timeout(3000) });
+    const headers = { Authorization: `Bearer ${accessToken.trim()}` };
+    const response = await fetch(url, { headers, signal: AbortSignal.timeout(3000) });
     if (response.ok) {
       const body = (await response.json()) as { id?: string; username?: string; name?: string };
       if (body.username || body.name) {
@@ -223,10 +223,9 @@ export async function getInstagramMessageSender(accessToken: string, messageId: 
 
     // Secondary fallback: query message node if available
     if (messageId) {
-      const msgUrl = new URL(`https://graph.facebook.com/v21.0/${encodeURIComponent(messageId)}`);
+      const msgUrl = new URL(`${messagingGraphUrl}/${encodeURIComponent(messageId)}`);
       msgUrl.searchParams.set('fields', 'from{id,username,name}');
-      msgUrl.searchParams.set('access_token', accessToken.trim());
-      const msgResponse = await fetch(msgUrl, { signal: AbortSignal.timeout(2000) });
+      const msgResponse = await fetch(msgUrl, { headers, signal: AbortSignal.timeout(2000) });
       if (msgResponse.ok) {
         const body = (await msgResponse.json()) as { from?: { id?: string; username?: string; name?: string } };
         if (body.from?.username || body.from?.name) {

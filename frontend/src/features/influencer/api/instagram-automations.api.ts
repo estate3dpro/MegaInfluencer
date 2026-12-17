@@ -18,11 +18,24 @@ export type InstagramAutomation = {
   updatedAt: string;
   deliveryCount: number;
   sentCount: number;
+  affiliateLink: {
+    id: string;
+    slug: string;
+    product: { id: string; title: string } | null;
+    _count: { clicks: number };
+  } | null;
+  productPerformance?: {
+    url: string;
+    clicks: number;
+    orders: number;
+    commissions: { currency: string | null; amount: string }[];
+  } | null;
 };
 
 export type CreateInstagramAutomationInput = {
   name: string;
   postId: string;
+  productId?: string;
   keywords: string[];
   dmMessage: string;
   fallbackMessage?: string;
@@ -146,4 +159,3 @@ export async function getInstagramWebhookLogs() {
   );
   return data;
 }
-

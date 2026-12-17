@@ -1,17 +1,22 @@
-import { createHmac } from 'node:crypto';
-import { describe, expect, it, beforeAll, afterAll } from 'vitest';
+import { createHash, createHmac } from 'node:crypto';
+import { describe, expect, it, beforeAll, afterAll, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 
 import { buildTestApp } from '../../test/app.js';
 import { config } from '../../config/env.js';
 import { verifyMetaWebhookSignature } from './instagram-partner.routes.js';
 
-describe('Instagram Partner Automation Engine & External APIs', () => {
+describe.skipIf(!process.env.TEST_DATABASE_URL)('Instagram Partner Automation Engine & External APIs', () => {
   let app: FastifyInstance;
   const testTenantId = `test_tenant_${Date.now()}`;
-  const apiKey = config.partnerApiKey || 'megachat_partner_secret_key';
+  const apiKey = 'test-partner-key';
+  const redirectUri = 'https://megachat.example.com/oauth/callback';
 
   beforeAll(async () => {
+    vi.stubEnv('INSTAGRAM_PARTNER_GRANTS', JSON.stringify([{
+      id: 'test-partner', keySha256: createHash('sha256').update(apiKey).digest('hex'),
+      tenants: [testTenantId], operations: ['read', 'connect', 'rules:write', 'messages:send'], redirectUris: [redirectUri],
+    }]));
     app = buildTestApp();
     await app.ready();
   });
@@ -31,6 +36,7 @@ describe('Instagram Partner Automation Engine & External APIs', () => {
       // Ignore cleanup error
     }
     await app.close();
+    vi.unstubAllEnvs();
   });
 
   describe('Partner Authentication (x-api-key)', () => {
@@ -74,7 +80,6 @@ describe('Instagram Partner Automation Engine & External APIs', () => {
 
   describe('Connect URL & Account Connection', () => {
     it('generates Meta OAuth connect dialog URL with proper scopes and state', async () => {
-      const redirectUri = 'https://megachat.example.com/oauth/callback';
       const res = await app.inject({
         method: 'GET',
         url: `/api/v1/external/instagram/connect-url?tenantId=${testTenantId}&redirectUri=${encodeURIComponent(
@@ -86,12 +91,23 @@ describe('Instagram Partner Automation Engine & External APIs', () => {
       expect(res.statusCode).toBe(200);
       const body = JSON.parse(res.body);
       expect(body.url).toBeDefined();
-      expect(body.url).toContain('https://www.facebook.com/v21.0/dialog/oauth');
-      expect(body.url).toContain('instagram_business_manage_comments');
+      expect(body.url).toContain('https://www.facebook.com/' + config.metaFacebookGraphVersion + '/dialog/oauth');
+      expect(body.url).not.toContain('instagram_business_manage_comments');
       expect(body.url).toContain('instagram_manage_messages');
     });
 
     it('connects an account directly and reports active status', async () => {
+      const businessAccountId = 'ig_biz_' + Date.now();
+      const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
+        const pathname = new URL(String(url)).pathname;
+        if (pathname.endsWith('/debug_token')) {
+          return Response.json({ data: { is_valid: true, type: 'PAGE', app_id: config.metaAppId, scopes: ['instagram_basic', 'instagram_manage_messages'] } });
+        }
+        if (pathname.endsWith('/me')) {
+          return Response.json({ instagram_business_account: { id: businessAccountId, username: 'partner_test_brand', profile_picture_url: 'https://example.com/brand-avatar.png' } });
+        }
+        throw new Error('Unexpected Meta call in test');
+      });
       const connectRes = await app.inject({
         method: 'POST',
         url: '/api/v1/external/instagram/connect-account',
@@ -101,13 +117,14 @@ describe('Instagram Partner Automation Engine & External APIs', () => {
         },
         payload: {
           tenantId: testTenantId,
-          instagramBusinessAccountId: `ig_biz_${Date.now()}`,
+          instagramBusinessAccountId: businessAccountId,
           username: 'partner_test_brand',
           accessToken: 'EAAB_test_page_access_token_mock',
           profilePictureUrl: 'https://example.com/brand-avatar.png',
         },
       });
 
+      fetchMock.mockRestore();
       expect(connectRes.statusCode).toBe(200);
       const connectBody = JSON.parse(connectRes.body);
       expect(connectBody.success).toBe(true);
@@ -469,7 +486,7 @@ describe('Instagram Partner Automation Engine & External APIs', () => {
       }
     });
 
-    it('sends direct message to recipient directly via /messages/send', async () => {
+    it('rejects a direct send without an eligible inbound conversation', async () => {
       const originalFetch = globalThis.fetch;
       const newRecipientId = `cust_new_${Date.now()}`;
       globalThis.fetch = (async (url: any, init: any) => {
@@ -496,13 +513,8 @@ describe('Instagram Partner Automation Engine & External APIs', () => {
             messageText: 'Special offer just for you!',
           },
         });
-
-        expect(sendRes.statusCode).toBe(200);
-        const sendBody = JSON.parse(sendRes.body);
-        expect(sendBody.success).toBe(true);
-        expect(sendBody.conversationId).toBeDefined();
-        expect(sendBody.message.direction).toBe('OUTBOUND');
-        expect(sendBody.message.messageText).toBe('Special offer just for you!');
+        expect(sendRes.statusCode).toBe(409);
+        expect(JSON.parse(sendRes.body).error.code).toBe('INSTAGRAM_DM_WINDOW_CLOSED');
       } finally {
         globalThis.fetch = originalFetch;
       }

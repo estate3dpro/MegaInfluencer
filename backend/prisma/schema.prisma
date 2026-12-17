@@ -130,6 +130,9 @@ enum SampleFulfillmentStatus {
 }
 
 model User {
+  socialThreadWorkspaces SocialThreadWorkspace[]
+  socialSavedReplies SocialSavedReply[]
+  socialPosts SocialPost[]
   id                            String                         @id @default(cuid())
   email                         String?                        @unique
   passwordHash                  String?
@@ -227,6 +230,8 @@ model InstagramWebhookDelivery {
 }
 
 model InstagramAutomation {
+  affiliateLinkId String? @unique
+  affiliateLink   AffiliateLink? @relation(fields: [affiliateLinkId], references: [id], onDelete: SetNull)
   id                             String                        @id @default(cuid())
   influencerId                   String
   influencer                     User                          @relation(fields: [influencerId], references: [id], onDelete: Cascade)
@@ -333,6 +338,7 @@ model InstagramManualReply {
 }
 
 model InstagramDirectConversation {
+  workspaces SocialThreadWorkspace[]
   id                     String                   @id @default(cuid())
   influencerId           String?
   tenantId               String?
@@ -346,10 +352,10 @@ model InstagramDirectConversation {
   createdAt              DateTime                 @default(now())
   updatedAt              DateTime                 @updatedAt
 
-  @@unique([influencerId, instagramParticipantId])
+  @@unique([influencerId, instagramAccountId, instagramParticipantId], map: "InstagramDirectConversation_creator_account_participant_key")
   @@index([influencerId, lastMessageAt])
   @@index([tenantId, lastMessageAt])
-  @@index([instagramAccountId, instagramParticipantId])
+  @@index([instagramAccountId, instagramParticipantId], map: "InstagramDirectConversation_account_participant_idx")
 }
 
 model InstagramDirectMessage {
@@ -370,6 +376,9 @@ model InstagramDirectMessage {
 }
 
 model Organization {
+  socialPosts SocialPost[]
+  facebookAccounts FacebookAccount[]
+  facebookOAuthStates FacebookOAuthState[]
   id                          String                        @id @default(cuid())
   name                        String
   slug                        String                        @unique
@@ -407,6 +416,171 @@ model Organization {
   updatedAt                   DateTime                      @updatedAt
 
   @@index([ownerId])
+}
+
+model FacebookAccount {
+  conversations    FacebookConversation[]
+  id               String       @id @default(cuid())
+  organizationId   String
+  organization     Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  pageId           String       @unique
+  pageName         String
+  encryptedToken   String?
+  scopes           String[]
+  status           String       @default("CONNECTING")
+  createdAt        DateTime     @default(now())
+  updatedAt        DateTime     @updatedAt
+
+  @@index([organizationId, status])
+}
+
+model FacebookOAuthState {
+  id                String       @id @default(cuid())
+  organizationId    String
+  organization      Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  actorId           String
+  stateHash         String       @unique
+  selectionHash     String?      @unique
+  encryptedUserToken String?
+  expiresAt         DateTime
+  consumedAt        DateTime?
+  createdAt         DateTime     @default(now())
+
+  @@index([expiresAt])
+}
+
+model FacebookWebhookEvent {
+  id          String   @id @default(cuid())
+  payloadHash String   @unique
+  payload     Json
+  status      String   @default("PENDING")
+  receivedAt  DateTime @default(now())
+  attempts    Int      @default(0)
+  nextAttemptAt DateTime @default(now())
+  processedAt DateTime?
+
+  @@index([status, nextAttemptAt])
+}
+
+model FacebookConversation {
+  workspaces SocialThreadWorkspace[]
+  id String @id @default(cuid())
+  accountId String
+  account FacebookAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  participantId String
+  lastMessageAt DateTime
+  lastInboundAt DateTime?
+  unreadCount Int @default(0)
+  messages FacebookMessage[]
+
+  @@unique([accountId, participantId])
+  @@index([accountId, lastMessageAt])
+}
+
+model SocialThreadWorkspace {
+  id String @id @default(cuid())
+  ownerId String
+  owner User @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  instagramConversationId String?
+  instagramConversation InstagramDirectConversation? @relation(fields: [instagramConversationId], references: [id], onDelete: Cascade)
+  facebookConversationId String?
+  facebookConversation FacebookConversation? @relation(fields: [facebookConversationId], references: [id], onDelete: Cascade)
+  contactName String?
+  tags String[]
+  resolved Boolean @default(false)
+  assignedToSelf Boolean @default(false)
+  lastReadAt DateTime?
+  notes SocialThreadNote[]
+
+  @@unique([ownerId, instagramConversationId])
+  @@unique([ownerId, facebookConversationId])
+}
+
+model SocialThreadNote {
+  id String @id @default(cuid())
+  workspaceId String
+  workspace SocialThreadWorkspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  text String
+  createdAt DateTime @default(now())
+
+  @@index([workspaceId, createdAt])
+}
+
+model SocialSavedReply {
+  id String @id @default(cuid())
+  ownerId String
+  owner User @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  title String
+  text String
+  createdAt DateTime @default(now())
+
+  @@index([ownerId, createdAt])
+}
+
+enum FacebookMessageDirection {
+  INBOUND
+  OUTBOUND
+}
+
+model FacebookMessage {
+  id String @id @default(cuid())
+  conversationId String
+  conversation FacebookConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  providerMessageId String
+  direction FacebookMessageDirection
+  text String
+  attachments Json
+  sentAt DateTime
+
+  @@unique([conversationId, providerMessageId])
+  @@index([conversationId, sentAt])
+}
+
+model SocialPost {
+  id              String             @id @default(cuid())
+  organizationId  String?
+  organization    Organization?      @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  influencerId    String?
+  influencer      User?              @relation(fields: [influencerId], references: [id], onDelete: Cascade)
+  caption         String
+  mediaUrls       String[]
+  mediaType       String             @default("IMAGE")
+  status          String             @default("DRAFT")
+  targets         SocialPostTarget[]
+  publishedAt     DateTime?
+  createdAt       DateTime           @default(now())
+  updatedAt       DateTime           @updatedAt
+
+  @@index([organizationId, createdAt])
+  @@index([influencerId, createdAt])
+}
+
+model SocialPostTarget {
+  id              String     @id @default(cuid())
+  postId          String
+  post            SocialPost @relation(fields: [postId], references: [id], onDelete: Cascade)
+  platform        String
+  targetAccountId String
+  providerPostId  String?
+  permalink       String?
+  status          String     @default("PENDING")
+  error           String?
+  createdAt       DateTime   @default(now())
+  updatedAt       DateTime   @updatedAt
+
+  @@index([postId, platform])
+}
+
+model SocialInsightSnapshot {
+  id          String   @id @default(cuid())
+  platform    String
+  targetId    String
+  metricName  String
+  period      String   @default("day")
+  metricValue Float
+  capturedAt  DateTime @default(now())
+
+  @@index([platform, targetId, metricName, capturedAt])
 }
 
 model Campaign {
@@ -613,6 +787,7 @@ model OrderAttributionAudit {
 }
 
 model AffiliateLink {
+  instagramAutomation InstagramAutomation?
   id              String                  @id @default(cuid())
   organizationId  String
   creatorId       String?

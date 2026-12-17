@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 
 import { AppError } from '../../shared/errors/app-error.js';
-import { decryptToken, encryptToken } from '../instagram/instagram.crypto.js';
+import { createOpaqueToken, decryptToken, encryptToken, hashOpaqueToken } from '../instagram/instagram.crypto.js';
 import {
   buildMetaOAuthDialogUrl,
   exchangeOAuthCodeForInstagramAccount,
@@ -10,6 +10,7 @@ import {
   sendPrivateCommentReply,
   sendMetaDirectMessage,
   getInstagramUserProfile,
+  verifyInstagramPageAccount,
 } from './meta-graph.client.js';
 
 export interface UpsertRuleInput {
@@ -29,6 +30,7 @@ export interface UpsertRuleInput {
 export interface ConnectAccountInput {
   tenantId: string;
   code?: string;
+  state?: string;
   redirectUri?: string;
   instagramBusinessAccountId?: string;
   username?: string;
@@ -73,20 +75,29 @@ export async function getPartnerAccountStatus(app: FastifyInstance, tenantId: st
 /**
  * Builds the Meta OAuth connect dialog URL for the tenant
  */
-export function generatePartnerConnectUrl(tenantId: string, redirectUri: string, scope?: string) {
-  if (!tenantId || !redirectUri) {
-    throw new AppError('INVALID_PARAMETERS', 'tenantId and redirectUri are required query parameters.', 400);
+type OAuthPrincipal = { id: string; redirectUris: string[] };
+
+function partnerStateHash(state: string, tenantId: string, redirectUri: string, principalId: string) {
+  return hashOpaqueToken(JSON.stringify(['facebook-partner', state, tenantId, redirectUri, principalId]));
+}
+
+export async function generatePartnerConnectUrl(app: FastifyInstance, tenantId: string, redirectUri: string, principal: OAuthPrincipal, scope?: unknown) {
+  if (!principal.redirectUris.includes(redirectUri)) {
+    throw new AppError('REDIRECT_URI_NOT_ALLOWED', 'This OAuth redirect URI is not configured.', 400);
   }
-  const statePayload = Buffer.from(JSON.stringify({ tenantId, redirectUri })).toString('base64url');
-  return {
-    url: buildMetaOAuthDialogUrl(redirectUri, statePayload, scope),
-  };
+  if (scope !== undefined) throw new AppError('SCOPE_OVERRIDE_NOT_ALLOWED', 'OAuth scopes are configured by the server.', 400);
+  const state = createOpaqueToken();
+  const url = buildMetaOAuthDialogUrl(redirectUri, state);
+  await app.prisma.instagramOAuthState.create({
+    data: { stateHash: partnerStateHash(state, tenantId, redirectUri, principal.id), flow: 'CONNECT', expiresAt: new Date(Date.now() + 600_000) },
+  });
+  return { url };
 }
 
 /**
  * Connects an Instagram account for a tenant either via OAuth code or direct credentials
  */
-export async function connectPartnerAccount(app: FastifyInstance, input: ConnectAccountInput) {
+export async function connectPartnerAccount(app: FastifyInstance, input: ConnectAccountInput, principal: OAuthPrincipal) {
   const { tenantId } = input;
   if (!tenantId) {
     throw new AppError('INVALID_PARAMETERS', 'tenantId is required.', 400);
@@ -97,28 +108,48 @@ export async function connectPartnerAccount(app: FastifyInstance, input: Connect
   let pageToken: string;
   let profilePicUrl: string | undefined;
 
-  if (input.code && input.redirectUri) {
-    // 1. Exchange OAuth code for Page Token & Account Details
+  if (input.code) {
+    if (typeof input.code !== 'string' || typeof input.redirectUri !== 'string' ||
+        typeof input.state !== 'string' || !principal.redirectUris.includes(input.redirectUri)) {
+      throw new AppError('INVALID_OAUTH_STATE', 'A valid OAuth state and registered redirect URI are required.', 400);
+    }
+    const now = new Date();
+    const consumed = await app.prisma.instagramOAuthState.updateMany({
+      where: {
+        stateHash: partnerStateHash(input.state, tenantId, input.redirectUri, principal.id),
+        flow: 'CONNECT', consumedAt: null, expiresAt: { gt: now },
+      },
+      data: { consumedAt: now },
+    });
+    if (consumed.count !== 1) throw new AppError('INVALID_OAUTH_STATE', 'OAuth state is invalid, expired, or already used.', 400);
     const result = await exchangeOAuthCodeForInstagramAccount(input.code, input.redirectUri);
-    igBusinessAccountId = result.instagramBusinessAccountId;
-    username = result.username;
     pageToken = result.pageAccessToken;
-    profilePicUrl = result.profilePictureUrl;
-  } else if (input.instagramBusinessAccountId && input.username && input.accessToken) {
-    // 2. Direct manual connection
-    igBusinessAccountId = input.instagramBusinessAccountId;
-    username = input.username;
-    pageToken = input.accessToken;
-    profilePicUrl = input.profilePictureUrl;
+    const profile = await verifyInstagramPageAccount(pageToken, result.instagramBusinessAccountId);
+    igBusinessAccountId = profile.id;
+    username = profile.username;
+    profilePicUrl = profile.profile_picture_url;
+  } else if (typeof input.instagramBusinessAccountId === 'string' && typeof input.accessToken === 'string' && input.accessToken.trim()) {
+    pageToken = input.accessToken.trim();
+    const profile = await verifyInstagramPageAccount(pageToken, input.instagramBusinessAccountId.trim());
+    igBusinessAccountId = profile.id;
+    username = profile.username;
+    profilePicUrl = profile.profile_picture_url;
   } else {
     throw new AppError(
       'INVALID_PAYLOAD',
-      'Provide either (code and redirectUri) or (instagramBusinessAccountId, username, and accessToken).',
+      'Provide either (code, state, and redirectUri) or (instagramBusinessAccountId and accessToken).',
       400
     );
   }
 
   const encryptedToken = encryptToken(pageToken);
+  const creatorConnection = await app.prisma.instagramConnection.findFirst({
+    where: { OR: [{ instagramUserId: igBusinessAccountId }, { webhookInstagramAccountId: igBusinessAccountId }] },
+    select: { influencerId: true },
+  });
+  if (creatorConnection && creatorConnection.influencerId !== tenantId) {
+    throw new AppError('INSTAGRAM_ACCOUNT_ALREADY_CONNECTED', 'The Instagram account is already connected to another owner.', 409);
+  }
 
   const account = await app.prisma.instagramAccount.upsert({
     where: { tenantOrUserId: tenantId },
@@ -939,16 +970,19 @@ export async function sendPartnerDirectMessage(
   const pageToken = decryptToken(account.accessToken);
 
   // Check 24-hour window
-  const now = new Date();
-  const isWithin24h = conversation.windowExpiresAt ? conversation.windowExpiresAt > now : false;
-  const shouldUseTag = useHumanAgentTag ?? (!isWithin24h);
+  if (useHumanAgentTag) throw new AppError('HUMAN_AGENT_DISABLED', 'Extended-window messaging is unavailable.', 403);
+  if (conversation.instagramAccountId !== account.instagramBusinessAccountId) {
+    throw new AppError('INSTAGRAM_ACCOUNT_MISMATCH', 'This conversation belongs to another Instagram connection.', 409);
+  }
+  if (!conversation.windowExpiresAt || conversation.windowExpiresAt <= new Date()) {
+    throw new AppError('INSTAGRAM_DM_WINDOW_CLOSED', 'The Instagram reply window is closed.', 409);
+  }
 
   const result = await sendMetaDirectMessage(pageToken, {
     recipientId: conversation.instagramParticipantId,
     messageText: messageText?.trim(),
     mediaUrl: mediaUrl?.trim(),
     mediaType,
-    useHumanAgentTag: shouldUseTag,
     instagramBusinessAccountId: account.instagramBusinessAccountId,
   });
 
@@ -1014,234 +1048,24 @@ export async function sendPartnerDirectToRecipient(
     throw new AppError('INSTAGRAM_NOT_CONNECTED', 'No active Instagram account connected for this tenant.', 404);
   }
 
-  const pageToken = decryptToken(account.accessToken);
-
-  const result = await sendMetaDirectMessage(pageToken, {
-    recipientId: recipientId.trim(),
-    messageText: messageText?.trim(),
-    mediaUrl: mediaUrl?.trim(),
-    mediaType,
-    useHumanAgentTag,
-    instagramBusinessAccountId: account.instagramBusinessAccountId,
-  });
-
-  const sentAt = new Date();
-  let conversation = await app.prisma.instagramDirectConversation.findFirst({
+  const conversation = await app.prisma.instagramDirectConversation.findFirst({
     where: {
       tenantId,
+      instagramAccountId: account.instagramBusinessAccountId,
       instagramParticipantId: recipientId.trim(),
     },
+    select: { id: true },
   });
-
   if (!conversation) {
-    conversation = await app.prisma.instagramDirectConversation.create({
-      data: {
-        tenantId,
-        instagramAccountId: account.instagramBusinessAccountId,
-        instagramParticipantId: recipientId.trim(),
-        lastMessageAt: sentAt,
-      },
-    });
-  } else {
-    await app.prisma.instagramDirectConversation.update({
-      where: { id: conversation.id },
-      data: { lastMessageAt: sentAt },
-    });
+    throw new AppError('INSTAGRAM_DM_WINDOW_CLOSED', 'An eligible inbound conversation is required before replying.', 409);
   }
-
-  const messageRecord = await app.prisma.instagramDirectMessage.create({
-    data: {
-      conversationId: conversation.id,
-      instagramMessageId: result.message_id ?? null,
-      direction: 'OUTBOUND',
-      messageText: messageText?.trim() || '',
-      mediaUrl: mediaUrl?.trim() || null,
-      mediaType: mediaType || null,
-      sentAt,
-    },
+  const response = await sendPartnerDirectMessage(app, {
+    tenantId, conversationId: conversation.id, messageText, mediaUrl, mediaType, useHumanAgentTag,
   });
-
-  return {
-    success: true,
-    conversationId: conversation.id,
-    message: {
-      id: messageRecord.id,
-      instagramMessageId: messageRecord.instagramMessageId,
-      direction: messageRecord.direction,
-      messageText: messageRecord.messageText,
-      mediaUrl: messageRecord.mediaUrl,
-      mediaType: messageRecord.mediaType,
-      sentAt: messageRecord.sentAt,
-    },
-  };
+  return { ...response, conversationId: conversation.id };
 }
 
 /**
  * Ingests inbound direct messages received for partner InstagramAccounts
  */
-export async function processPartnerDirectMessageWebhook(
-  app: FastifyInstance,
-  payload: unknown
-): Promise<number> {
-  if (!payload || typeof payload !== 'object') return 0;
-  const entries = Array.isArray((payload as any).entry) ? (payload as any).entry : [];
-  let saved = 0;
-
-  for (const entry of entries) {
-    const accountId = typeof entry?.id === 'string' ? entry.id : undefined;
-    if (!accountId) continue;
-
-    const account = await app.prisma.instagramAccount.findFirst({
-      where: {
-        OR: [
-          { instagramBusinessAccountId: accountId },
-          { tenantOrUserId: accountId },
-        ],
-        isActive: true,
-      },
-    });
-
-    let tenantOrUserId = account?.tenantOrUserId;
-    let businessAccountId = account?.instagramBusinessAccountId || accountId;
-
-    if (!account) {
-      const connection = await app.prisma.instagramConnection.findFirst({
-        where: {
-          OR: [
-            { instagramUserId: accountId },
-            { webhookInstagramAccountId: accountId },
-            { influencerId: accountId },
-          ],
-        },
-      });
-      if (connection) {
-        tenantOrUserId = connection.influencerId;
-        businessAccountId = connection.instagramUserId;
-      }
-    }
-
-    app.log.info(
-      { accountId, foundPartnerAccount: account?.username || null, mappedTenantOrUser: tenantOrUserId },
-      `📬 [PARTNER DIRECT INBOX] Looking up partner account for entry id: ${accountId} (tenant: ${tenantOrUserId || 'none'})`
-    );
-
-    if (!tenantOrUserId) continue;
-
-    const events = [
-      ...(Array.isArray(entry?.messaging) ? entry.messaging : []),
-      ...(Array.isArray(entry?.changes)
-        ? entry.changes.filter((c: any) => c?.field === 'messages').map((c: any) => c.value)
-        : []),
-    ];
-
-    for (const event of events) {
-      const message = event?.message ?? event;
-      const text = typeof message?.text === 'string' ? message.text.trim() : '';
-      const attachments = Array.isArray(message?.attachments) ? message.attachments : [];
-      const firstAttachment = attachments[0]?.payload?.url ? attachments[0] : null;
-      const mediaUrl = firstAttachment?.payload?.url || null;
-      const mediaType = firstAttachment?.type || null;
-
-      const messageId =
-        typeof message?.mid === 'string'
-          ? message.mid
-          : typeof message?.id === 'string'
-          ? message.id
-          : undefined;
-      const senderId =
-        typeof event?.sender?.id === 'string'
-          ? event.sender.id
-          : typeof event?.from?.id === 'string'
-          ? event.from.id
-          : undefined;
-
-      app.log.info(
-        { senderId, messageId, text, account: account?.username || tenantOrUserId },
-        `📬 [PARTNER DIRECT INBOX] Received message from ${senderId}: "${text}"`
-      );
-
-      // Skip if sender is the business account itself or no content
-      if (!senderId || senderId === businessAccountId || (!text && !mediaUrl)) {
-        continue;
-      }
-
-      let senderUsername = event?.sender?.username ?? event?.from?.username ?? null;
-      if (!senderUsername && account?.accessToken) {
-        try {
-          const profile = await getInstagramUserProfile(decryptToken(account.accessToken), senderId);
-          senderUsername = profile?.username || profile?.name || null;
-        } catch {
-          // Non-blocking username resolution
-        }
-      }
-      const timestamp = Number(event?.timestamp ?? message?.timestamp);
-      const sentAt = Number.isFinite(timestamp)
-        ? new Date(timestamp > 10_000_000_000 ? timestamp : timestamp * 1000)
-        : new Date();
-      const windowExpiresAt = new Date(sentAt.getTime() + 24 * 60 * 60 * 1000);
-
-      let conversation = await app.prisma.instagramDirectConversation.findFirst({
-        where: {
-          instagramParticipantId: senderId,
-          OR: [
-            { tenantId: tenantOrUserId },
-            { influencerId: tenantOrUserId },
-            { instagramAccountId: businessAccountId },
-          ],
-        },
-      });
-
-      const userRec = await app.prisma.user.findUnique({
-        where: { id: tenantOrUserId },
-        select: { id: true },
-      });
-
-      if (!conversation) {
-        conversation = await app.prisma.instagramDirectConversation.create({
-          data: {
-            tenantId: tenantOrUserId,
-            influencerId: userRec ? userRec.id : null,
-            instagramAccountId: businessAccountId,
-            instagramParticipantId: senderId,
-            participantUsername: senderUsername,
-            lastMessageAt: sentAt,
-            windowExpiresAt,
-          },
-        });
-      } else {
-        await app.prisma.instagramDirectConversation.update({
-          where: { id: conversation.id },
-          data: {
-            tenantId: conversation.tenantId || tenantOrUserId,
-            influencerId: conversation.influencerId || (userRec ? userRec.id : null),
-            participantUsername: senderUsername ?? conversation.participantUsername,
-            lastMessageAt: sentAt,
-            windowExpiresAt,
-          },
-        });
-      }
-
-      try {
-        await app.prisma.instagramDirectMessage.create({
-          data: {
-            conversationId: conversation.id,
-            instagramMessageId: messageId,
-            direction: 'INBOUND',
-            messageText: text,
-            mediaUrl,
-            mediaType,
-            sentAt,
-          },
-        });
-        saved += 1;
-      } catch (error: any) {
-        if (!(typeof error === 'object' && error && 'code' in error && error.code === 'P2002')) {
-          app.log.error({ err: error, messageId }, 'Error saving inbound direct message');
-        }
-      }
-    }
-  }
-
-  return saved;
-}
-
+export { processInstagramDirectMessages as processPartnerDirectMessageWebhook } from '../instagram-direct-inbox/instagram-direct-inbox.service.js';
